@@ -54,3 +54,6 @@ docs/
 .codebuddy
 .qoder
 .zcode
+# 本地临时工作目录（cargo/测试日志等）
+.writing/
+
