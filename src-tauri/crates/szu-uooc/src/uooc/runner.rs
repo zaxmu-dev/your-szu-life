@@ -72,6 +72,7 @@ pub async fn discover(
     let mut completed = vec![];
     let mut seen = HashSet::new();
     let mut nodes = 0;
+    let mut gate = false;
     while let Some((node, context)) = queue.pop_front() {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -116,7 +117,11 @@ pub async fn discover(
             // 视频任务：调用 unit 查询单元项（涵盖视频和单元内嵌测验）
             let items = match client.unit(&context, cancel).await {
                 Ok(items) => items,
-                Err(Error::Gate) => return Ok((videos, completed, true)),
+                Err(Error::Gate) => {
+                    gate = true;
+                    // 当前小节被闯关锁定，跳过它，但继续扫描后续章节
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             for item in items {
@@ -167,7 +172,7 @@ pub async fn discover(
             }
         }
     }
-    Ok((videos, completed, false))
+    Ok((videos, completed, gate))
 }
 
 pub async fn run(
@@ -185,7 +190,7 @@ pub async fn run(
         .video_complete()
     {
         // 如果视频已全部刷完，尝试同步平台侧已完成的任务项，使任务列表中完整按顺序展示所有任务项
-        if let Ok((_pending, completed, _gate)) = discover(&client, &cid, &cancel).await {
+        if let Ok((pending, completed, gate)) = discover(&client, &cid, &cancel).await {
             service.task_change(&cid, generation, |task| {
                 for video in completed {
                     let duration = service.durations.cached(&cid, &video.resource);
@@ -214,8 +219,13 @@ pub async fn run(
                     }
                 }
             });
+            if !pending.iter().any(|v| v.task_type != "quiz") {
+                return super::quiz::run(service, client, cid, generation, gate, cancel).await;
+            }
+            // 仍发现未完成的视频：继续常规处理流程，不能把“进度已满”当成“无待办”。
+        } else {
+            return super::quiz::run(service, client, cid, generation, false, cancel).await;
         }
-        return super::quiz::run(service, client, cid, generation, false, cancel).await;
     }
     service.task_change(&cid, generation, |t| t.status = TaskStatus::Running);
     let mut processed = HashSet::new();
@@ -339,7 +349,7 @@ pub async fn run(
         if settings.dry_run {
             return Ok(if failed {
                 TaskStatus::Failed
-            } else if gate {
+            } else if gate || video_gate {
                 TaskStatus::Blocked
             } else {
                 TaskStatus::DryRun

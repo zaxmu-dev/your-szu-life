@@ -411,6 +411,14 @@ pub async fn run(
             Ok(p) => p,
             Err(Error::Unauthorized) => return Err(Error::Unauthorized),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(Error::Gate) => {
+                update(&service, &ctx, |q| {
+                    q.stage = Stage::Manual;
+                    q.gated = true;
+                    q.message = "部分小节处于闯关模式，请先在官网完成前置任务".into();
+                });
+                return Ok(TaskStatus::Blocked);
+            }
             Err(_) => {
                 update(&service, &ctx, |q| {
                     q.stage = Stage::Manual;

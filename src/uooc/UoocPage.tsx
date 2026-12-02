@@ -807,6 +807,11 @@ export default function UoocPage() {
                   (q) => q.cid === task.course.id && q.accountId === task.accountId,
                 );
                 const taskItems = buildCourseTaskItems(task.videos, taskQuiz);
+                const videoRows = task.videos.filter((v) => v.taskType !== "quiz");
+                const videoTotal = Math.max(
+                  videoRows.length,
+                  snapshot?.progress?.[task.course.id]?.data?.video.total ?? 0,
+                );
                 const isItemCompleted = (item: CourseTaskItem): boolean =>
                   item.kind === "video"
                     ? item.video.status === "completed"
@@ -924,8 +929,8 @@ export default function UoocPage() {
                     </div>
                     <div slot="subhead">
                       {taskStatus[task.status]} · 完成{" "}
-                      {task.videos.filter((v) => v.status === "completed").length} /{" "}
-                      {task.videos.length} 个视频
+                      {videoRows.filter((v) => v.status === "completed").length} /{" "}
+                      {videoTotal} 个视频
                     </div>
                     <div className="grid gap-3 p-4">
                       <CourseProgressView

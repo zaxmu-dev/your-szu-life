@@ -836,6 +836,21 @@ it("isCourseTaskCompleted recognizes completed status, 100% video progress, or a
   ).toBe(true);
 });
 
+it("does not claim completion when the platform total exceeds discovered videos", () => {
+  const task = existingTask("running");
+  expect(
+    isCourseTaskCompleted(
+      { ...task, videos: [{ ...task.videos[0], status: "completed" as const }] },
+      {
+        data: { ...progress(), video: { percent: 5, count: 12, total: 230 } },
+        updatedAtMs: 123,
+        refreshing: false,
+        error: null,
+      },
+    ),
+  ).toBe(false);
+});
+
 it("handles course in review mode (status 33): displays review chip, disables task selection, and excludes from select-all", async () => {
   snapshot.courses.push({
     id: "3333333333",
