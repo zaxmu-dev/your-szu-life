@@ -4,8 +4,8 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { HomeCalendarWidget } from "./HomeCalendarWidget";
-import * as deadlinesModule from "./use-home-deadlines";
 import * as navigationModule from "../logical-navigation";
+import type { ScheduleCategory, ScheduleItem } from "./types";
 
 describe("HomeCalendarWidget", () => {
   const pushMock = vi.fn();
@@ -21,12 +21,30 @@ describe("HomeCalendarWidget", () => {
     vi.setSystemTime(new Date(2026, 9, 28, 12, 0, 0));
     vi.spyOn(navigationModule, "useLogicalNavigation").mockReturnValue({
       push: pushMock,
+      pin: vi.fn(),
       replace: vi.fn(),
       back: vi.fn(),
       canBack: () => false,
       lastAction: () => null,
     });
   });
+
+  function renderWidget(
+    items: ScheduleItem[],
+    categoryMap: Map<string, ScheduleCategory[]>,
+    initialDate: Date,
+  ) {
+    return render(
+      <HomeCalendarWidget
+        items={items}
+        categoryMap={categoryMap}
+        loading={false}
+        ready
+        refresh={vi.fn()}
+        initialDate={initialDate}
+      />,
+    );
+  }
 
   it("renders calendar month and list of deadlines with UOOC items", () => {
     const testDate = new Date(2026, 9, 28, 12, 0, 0); // 2026-10-28
@@ -78,20 +96,17 @@ describe("HomeCalendarWidget", () => {
       },
     ];
 
-    vi.spyOn(deadlinesModule, "useHomeDeadlines").mockReturnValue({
-      items: mockItems,
-      categoryMap: new Map([
+    renderWidget(
+      mockItems,
+      new Map([
         ["2026-10-28", ["oj-quiz"]],
         ["2026-10-29", ["uooc-exam"]],
         ["2026-10-30", ["uooc-homework"]],
         ["2026-10-31", ["electricity-outage"]],
         ["2026-11-05", ["uooc-course-end"]],
       ]),
-      loading: false,
-      refresh: vi.fn(),
-    });
-
-    render(<HomeCalendarWidget initialDate={testDate} />);
+      testDate,
+    );
 
     // Check heading
     expect(screen.getByRole("heading", { name: /日历与待办/ })).toBeInTheDocument();
@@ -116,10 +131,10 @@ describe("HomeCalendarWidget", () => {
     expect(screen.getByText("UOOC 作业")).toBeInTheDocument();
     expect(screen.getByText("UOOC 结课")).toBeInTheDocument();
 
-    // 电量预警必须落到主题里真实存在的 danger 色，而不是未定义的 bg-error。
+    // 待办类别已统一使用动态分类色板；日历圆点与图例必须保持同一角色。
     const day31 = screen.getByRole("button", { name: "2026年10月31日" });
-    expect(day31.querySelector(".bg-danger")).not.toBeNull();
-    expect(screen.getByText("电量预警").previousElementSibling).toHaveClass("bg-danger");
+    expect(day31.querySelector(".bg-accent-2")).not.toBeNull();
+    expect(screen.getByText("电量预警").previousElementSibling).toHaveClass("bg-accent-2");
   });
 
   it("filters todo list when clicking on a date with events and clears filter on click again", () => {
@@ -143,17 +158,14 @@ describe("HomeCalendarWidget", () => {
       },
     ];
 
-    vi.spyOn(deadlinesModule, "useHomeDeadlines").mockReturnValue({
-      items: mockItems,
-      categoryMap: new Map([
+    renderWidget(
+      mockItems,
+      new Map([
         ["2026-10-28", ["oj-quiz"]],
         ["2026-10-31", ["electricity-outage"]],
       ]),
-      loading: false,
-      refresh: vi.fn(),
-    });
-
-    render(<HomeCalendarWidget initialDate={testDate} />);
+      testDate,
+    );
 
     // Initially both items are shown
     expect(screen.getByText("算法第四次测验")).toBeInTheDocument();
@@ -190,18 +202,52 @@ describe("HomeCalendarWidget", () => {
       },
     ];
 
-    vi.spyOn(deadlinesModule, "useHomeDeadlines").mockReturnValue({
-      items: mockItems,
-      categoryMap: new Map([["2026-10-29", ["uooc-exam"]]]),
-      loading: false,
-      refresh: vi.fn(),
-    });
-
-    render(<HomeCalendarWidget initialDate={testDate} />);
+    renderWidget(mockItems, new Map([["2026-10-29", ["uooc-exam"]]]), testDate);
 
     const itemBtn = screen.getByRole("button", { name: /期中考试/ });
     fireEvent.click(itemBtn);
 
     expect(pushMock).toHaveBeenCalledWith("/study/uooc?tab=exams&subtab=exam");
+  });
+
+  it("shows a skeleton instead of the empty state before todos arrive", () => {
+    render(
+      <HomeCalendarWidget
+        items={[]}
+        categoryMap={new Map()}
+        loading
+        ready={false}
+        refresh={vi.fn()}
+        initialDate={new Date(2026, 9, 28, 12, 0, 0)}
+      />,
+    );
+
+    expect(screen.getByRole("status", { name: "正在读取待办" })).toBeInTheDocument();
+    expect(screen.queryByText("近期暂无待办事项，一切就绪")).not.toBeInTheDocument();
+  });
+
+  it("colors the evaluation todo with the seventh palette slot and links to the page", () => {
+    const testDate = new Date(2026, 9, 28, 12, 0, 0);
+    const item: ScheduleItem = {
+      id: "evaluation:pending",
+      category: "evaluation-pending",
+      title: "评教未完成",
+      subtitle: "点击一键完成 · 2 位教师待评",
+      targetDate: new Date(2026, 9, 28, 23, 59, 0),
+      dateKey: "2026-10-28",
+      actionUrl: "/study/evaluation",
+      urgent: true,
+    };
+    renderWidget([item], new Map([["2026-10-28", ["evaluation-pending"]]]), testDate);
+
+    // 待办列表 chip 与图例使用同一档 accent-7；日历圆点同样如此。
+    expect(screen.getAllByText("评教").length).toBeGreaterThanOrEqual(2);
+    const legend = screen.getByText("评教", { selector: ".flex.items-center > span:last-child" });
+    expect(legend.previousElementSibling).toHaveClass("bg-accent-7");
+    const day28 = screen.getByRole("button", { name: "2026年10月28日" });
+    expect(day28.querySelector(".bg-accent-7")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /评教：评教未完成/ }));
+    expect(pushMock).toHaveBeenCalledWith("/study/evaluation");
   });
 });

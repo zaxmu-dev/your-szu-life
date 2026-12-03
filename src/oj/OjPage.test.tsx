@@ -6,11 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
 import { ojProgressCache, progressScope } from "./progress-store";
 import { clearListCache } from "./list-cache";
+import { currentPageBackHandler } from "../page-back";
 import { listen } from "@tauri-apps/api/event";
 import OjPage, { SiteEditor } from "./OjPage";
 import { OjPaper } from "./OjPaper";
 import { mockElementRects, mockViewportHeight } from "../test-layout";
-import type { Paper, Site } from "./types";
+import type { Paper, Problem, Site } from "./types";
 const { search, nav, auth } = vi.hoisted(() => ({
   search: {
     site: undefined as string | undefined,
@@ -18,6 +19,11 @@ const { search, nav, auth } = vi.hoisted(() => ({
     contest: undefined as string | undefined,
     problem: undefined as string | undefined,
     tab: "statement",
+    view: undefined as "ta" | "student" | undefined,
+    taView: undefined as "students" | "problems" | undefined,
+    taTab: undefined as "students" | "statement" | "judge" | "answer" | undefined,
+    review: undefined as string | undefined,
+    codeSubmission: undefined as string | undefined,
   },
   nav: { push: vi.fn(), replace: vi.fn(), back: vi.fn() },
   auth: {
@@ -28,14 +34,18 @@ const { search, nav, auth } = vi.hoisted(() => ({
 }));
 vi.mock("../auth", () => ({ useAuth: () => auth }));
 vi.mock("@tanstack/react-router", () => ({ useSearch: () => search }));
-vi.mock("../logical-navigation", () => ({ useLogicalNavigation: () => nav }));
+vi.mock("../logical-navigation", () => ({
+  useLogicalNavigation: () => nav,
+  isChildDocument: () => false,
+  nativeRuntime: () => false,
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
   Channel: class MockChannel {
     onmessage = null;
   },
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: vi.fn().mockResolvedValue(true),
   requestPermission: vi.fn().mockResolvedValue("granted"),
@@ -108,9 +118,84 @@ const paper: Paper = {
   ],
   drafts: { "1:1": { code: "", language: "", answer: [], revision: 0, options: null } },
 };
+const codingProblem: Problem = {
+  id: "1",
+  displayLabel: "A",
+  kind: 0,
+  title: "相加",
+  description: "<p>计算</p>",
+  input: "",
+  output: "",
+  hint: "",
+  timeLimit: 1,
+  memoryLimit: 128,
+  samples: [{ input: "1 2\n", output: "3" }],
+  choices: [],
+  multiple: false,
+  blanks: 0,
+  languages: ["cpp"],
+  templates: {},
+  score: 20,
+  ioMode: "stdio",
+};
+const managedContest = {
+  id: "1",
+  groupId: "2",
+  groupName: "一班",
+  title: "助教测验",
+  description: "",
+  begin: Date.now() - 10000,
+  end: Date.now() + 3600000,
+  isExam: false,
+  scoredStatus: "done",
+  totalScore: 20,
+};
+const reviewDetail = {
+  contest: managedContest,
+  submissionId: "77",
+  user: { id: "9", username: "s1", name: "学生", nickname: "" },
+  totalScore: 0,
+  judged: true,
+  checked: false,
+  problems: [
+    {
+      id: "1",
+      displayLabel: "A",
+      kind: 0,
+      title: "相加",
+      description: "<p>计算</p>",
+      hint: "",
+      maxScore: 20,
+      score: 0,
+      submissionId: "88",
+      answer: null,
+      choices: [],
+      multiple: false,
+      blanks: 0,
+      code: "int main(){}",
+      language: "cpp",
+      status: 0,
+      comment: "",
+      referenceAnswer: "int main(){return 0;}",
+      judge: null,
+      loadError: null,
+    },
+  ],
+  warnings: [],
+};
+type Listener = (event: { payload: unknown }) => void;
+type ChannelMock = { onmessage: ((message: unknown) => void) | null };
+const listeners = new Map<string, Listener>();
+const channels = new Map<string, ChannelMock>();
 beforeEach(() => {
   ojProgressCache.clear();
   clearListCache();
+  listeners.clear();
+  channels.clear();
+  vi.mocked(listen).mockImplementation((async (event: string, handler: Listener) => {
+    listeners.set(event, handler);
+    return () => listeners.delete(event);
+  }) as unknown as typeof listen);
   window.matchMedia = vi.fn().mockImplementation((media) => ({
     media,
     matches: false,
@@ -135,8 +220,19 @@ beforeEach(() => {
   search.group = undefined;
   search.contest = undefined;
   search.problem = undefined;
+  search.view = undefined;
+  search.taView = undefined;
+  search.taTab = undefined;
+  search.review = undefined;
+  search.codeSubmission = undefined;
+  site.permission = undefined;
   auth.state.Authenticated.studentId = "20260001";
-  vi.mocked(invoke).mockImplementation(async (command) => {
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command.startsWith("subscribe_")) {
+      const channel = (args as { channel?: ChannelMock } | undefined)?.channel;
+      if (channel) channels.set(command, channel);
+      return null;
+    }
     if (command === "get_oj_snapshot")
       return {
         sites: [
@@ -159,8 +255,29 @@ beforeEach(() => {
         { ...paper.contest, id: "1" },
         { ...paper.contest, id: "2", title: "未来测验", begin: paper.contest.now + 10000 },
       ];
-    if (command === "get_oj_groups") return [{ id: "2", name: "一班" }];
+    if (command === "get_oj_groups")
+      return [
+        { id: "2", name: "一班" },
+        { id: "3", name: "二班" },
+      ];
     if (command === "get_oj_paper") return structuredClone(paper);
+    if (command === "get_oj_managed_contests") return { rows: [managedContest], now: Date.now() };
+    if (command === "get_oj_manage_contest")
+      return {
+        ...managedContest,
+        problems: [codingProblem],
+        now: Date.now(),
+      };
+    if (command === "get_oj_review_list") return { count: 0, rows: [] };
+    if (command === "get_oj_review_detail") return structuredClone(reviewDetail);
+    if (command === "get_oj_problem_submissions") return { count: 0, rows: [] };
+    if (command === "save_oj_review")
+      return {
+        saved: true,
+        uncertain: false,
+        message: "",
+        detail: structuredClone(reviewDetail),
+      };
     if (command === "get_oj_records") return { records: [], uncertain: [] };
     if (command === "submit_oj") return { id: 100 };
     return null;
@@ -186,8 +303,73 @@ it("loads classes through the public page", async () => {
   search.site = "test";
   render(<OjPage />);
   expect(await screen.findByText("一班")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "查看测验" }));
-  expect(nav.push).toHaveBeenCalledWith("/study/oj?site=test&group=2");
+  fireEvent.click(screen.getAllByRole("button", { name: "查看测验" })[0]);
+  expect(nav.replace).toHaveBeenCalledWith("/study/oj?site=test&group=2", {
+    resetScroll: true,
+  });
+});
+it("enters the only class without a manual click", async () => {
+  search.site = "test";
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) =>
+    command === "get_oj_groups" ? [{ id: "2", name: "一班" }] : previous(command, args),
+  );
+  render(<OjPage />);
+  await waitFor(() =>
+    expect(nav.replace).toHaveBeenCalledWith("/study/oj?site=test&group=2", {
+      resetScroll: true,
+    }),
+  );
+});
+it("opens a contest inside the system's logical page", async () => {
+  search.site = "test";
+  search.group = "2";
+  const view = render(<OjPage />);
+  const list = await waitFor(() => {
+    const element = view.container.querySelector("m-list");
+    expect(element).not.toBeNull();
+    return element as HTMLElement;
+  });
+  await waitFor(() =>
+    expect(list.shadowRoot?.querySelectorAll('[role="listitem"]')).toHaveLength(2),
+  );
+  act(() => {
+    list.dispatchEvent(new CustomEvent("activate", { detail: { value: "1" } }));
+  });
+  expect(nav.replace).toHaveBeenCalledWith("/study/oj?site=test&group=2&contest=1", {
+    resetScroll: true,
+  });
+  expect(nav.push).not.toHaveBeenCalled();
+});
+it("returns from the workspace to the contest list before leaving the system", async () => {
+  search.site = "test";
+  search.group = "2";
+  search.contest = "1";
+  render(<OjPage />);
+  await screen.findByRole("heading", { name: "测验" });
+  // 顶栏返回与 Android 系统返回共用同一个页内处理器。
+  await waitFor(() => expect(currentPageBackHandler()).toBeTypeOf("function"));
+  fireEvent.click(screen.getByRole("button", { name: "返回测验列表" }));
+  expect(nav.replace).toHaveBeenCalledWith("/study/oj?site=test&group=2", {
+    resetScroll: true,
+  });
+  expect(nav.back).not.toHaveBeenCalled();
+});
+it("fills the class into a contest-only deep link", async () => {
+  search.site = "test";
+  search.contest = "1";
+  render(<OjPage />);
+  await screen.findByRole("heading", { name: "测验" });
+  await waitFor(() =>
+    expect(nav.replace).toHaveBeenCalledWith("/study/oj?site=test&group=2&contest=1"),
+  );
+});
+it("returns to the class list from the contest list", async () => {
+  search.site = "test";
+  search.group = "2";
+  render(<OjPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "切换班级" }));
+  expect(nav.replace).toHaveBeenCalledWith("/study/oj?site=test", { resetScroll: true });
 });
 it("reuses the cached class list when the page is reopened", async () => {
   search.site = "test";
@@ -201,6 +383,35 @@ it("reuses the cached class list when the page is reopened", async () => {
   render(<OjPage />);
   expect(await screen.findByText("一班")).toBeTruthy();
   expect(groupCalls()).toBe(1);
+});
+it("silently reloads classes when the native cache changes", async () => {
+  search.site = "test";
+  let groups = [{ id: "2", name: "旧班级" }];
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command.startsWith("subscribe_")) {
+      const channel = (args as { channel?: ChannelMock } | undefined)?.channel;
+      if (channel) channels.set(command, channel);
+      return null;
+    }
+    if (command === "get_oj_snapshot")
+      return { sites: [site], notices: [], desktop: true, companionPort: 27121 };
+    if (command === "get_oj_groups") return groups;
+    return null;
+  });
+  render(<OjPage />);
+  expect(await screen.findByText("旧班级")).toBeTruthy();
+  await waitFor(() => expect(channels.has("subscribe_oj_lists")).toBe(true));
+
+  groups = [{ id: "2", name: "新班级" }];
+  await act(async () => {
+    channels.get("subscribe_oj_lists")?.onmessage?.({
+      type: "snapshot",
+      data: { groups: { test: groups }, contests: {} },
+    });
+  });
+
+  expect(await screen.findByText("新班级")).toBeTruthy();
+  expect(screen.queryByText("旧班级")).toBeNull();
 });
 it("mobile omits Competitive Companion", async () => {
   render(<OjPaper site={site} contestId="1" tab="answer" desktop={false} port={27121} />);
@@ -377,6 +588,131 @@ it("keeps the newly selected instance language when switching questions", async 
   expect(screen.getByRole("combobox", { name: "编程语言" })).toHaveValue("Python 3");
   expect(screen.getByLabelText("代码编辑器")).toHaveProperty("value", "print(1)");
 });
+it("opens the first non-accepted problem by default", async () => {
+  const programming: Paper = {
+    ...paper,
+    problems: [1, 2].map((id) => ({
+      ...paper.problems[0],
+      id: String(id),
+      displayLabel: id === 1 ? "A" : "B",
+      kind: 0,
+      title: `题目 ${id}`,
+      languages: ["cpp"],
+      choices: [],
+    })),
+    drafts: {
+      "0:1": { code: "first", language: "cpp", options: null, answer: "", revision: 1 },
+      "0:2": { code: "second", language: "cpp", options: null, answer: "", revision: 1 },
+    },
+  };
+  const records = [
+    { id: 9001, problem: "1", kind: 0, status: 0 },
+    { id: 9002, problem: "2", kind: 0, status: -1 },
+  ];
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "get_oj_paper") return programming;
+    if (cmd === "get_oj_records") {
+      const { kind, problemId } = (args ?? {}) as { kind: number; problemId?: string };
+      if (kind !== 0) return { records: [], uncertain: [] };
+      return {
+        records: records.filter((r) => (problemId ? r.problem === problemId : true)),
+        uncertain: [],
+      };
+    }
+    return previous(cmd, args);
+  });
+  render(<OjPaper site={site} contestId="1" tab="statement" desktop={false} port={27121} />);
+  // A 已 AC，默认落在第一道未 AC 的 B。
+  await screen.findByRole("heading", { name: "B. 题目 2" });
+  expect(screen.queryByRole("heading", { name: "A. 题目 1" })).toBeNull();
+});
+it("keeps an explicit problem selection over the non-AC default", async () => {
+  const programming: Paper = {
+    ...paper,
+    problems: [1, 2].map((id) => ({
+      ...paper.problems[0],
+      id: String(id),
+      displayLabel: id === 1 ? "A" : "B",
+      kind: 0,
+      title: `题目 ${id}`,
+      languages: ["cpp"],
+      choices: [],
+    })),
+    drafts: {
+      "0:1": { code: "first", language: "cpp", options: null, answer: "", revision: 1 },
+      "0:2": { code: "second", language: "cpp", options: null, answer: "", revision: 1 },
+    },
+  };
+  const records = [
+    { id: 9001, problem: "1", kind: 0, status: 0 },
+    { id: 9002, problem: "2", kind: 0, status: -1 },
+  ];
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "get_oj_paper") return programming;
+    if (cmd === "get_oj_records") {
+      const { kind, problemId } = (args ?? {}) as { kind: number; problemId?: string };
+      if (kind !== 0) return { records: [], uncertain: [] };
+      return {
+        records: records.filter((r) => (problemId ? r.problem === problemId : true)),
+        uncertain: [],
+      };
+    }
+    return previous(cmd, args);
+  });
+  // 深链/通知明确选了已 AC 的 A：默认规则不覆盖显式选择。
+  render(
+    <OjPaper
+      site={site}
+      contestId="1"
+      tab="statement"
+      selected="0:1"
+      desktop={false}
+      port={27121}
+    />,
+  );
+  await screen.findByRole("heading", { name: "A. 题目 1" });
+  expect(screen.queryByRole("heading", { name: "B. 题目 2" })).toBeNull();
+});
+it("falls back to the first problem when everything is accepted", async () => {
+  const programming: Paper = {
+    ...paper,
+    problems: [1, 2].map((id) => ({
+      ...paper.problems[0],
+      id: String(id),
+      displayLabel: id === 1 ? "A" : "B",
+      kind: 0,
+      title: `题目 ${id}`,
+      languages: ["cpp"],
+      choices: [],
+    })),
+    drafts: {
+      "0:1": { code: "first", language: "cpp", options: null, answer: "", revision: 1 },
+      "0:2": { code: "second", language: "cpp", options: null, answer: "", revision: 1 },
+    },
+  };
+  const records = [
+    { id: 9001, problem: "1", kind: 0, status: 0 },
+    { id: 9002, problem: "2", kind: 0, status: 0 },
+  ];
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "get_oj_paper") return programming;
+    if (cmd === "get_oj_records") {
+      const { kind, problemId } = (args ?? {}) as { kind: number; problemId?: string };
+      if (kind !== 0) return { records: [], uncertain: [] };
+      return {
+        records: records.filter((r) => (problemId ? r.problem === problemId : true)),
+        uncertain: [],
+      };
+    }
+    return previous(cmd, args);
+  });
+  render(<OjPaper site={site} contestId="1" tab="statement" desktop={false} port={27121} />);
+  await screen.findByRole("heading", { name: "A. 题目 1" });
+  expect(screen.queryByRole("heading", { name: "B. 题目 2" })).toBeNull();
+});
 it("keeps Companion controls inside global configuration", async () => {
   render(<OjPage />);
   await screen.findByText("测试 OJ");
@@ -544,8 +880,9 @@ it("容器窄而窗口高时只出现横向题目切换，胶囊带判定", asyn
   mockElementRects({ "oj-paper": 600 });
   mockViewportHeight(900);
   serveRecords(twoCodingProblems);
+  // 布局档位测试与默认选题无关，显式钉住第一题。
   const view = render(
-    <OjPaper site={site} contestId="1" tab="records" desktop={false} port={27121} />,
+    <OjPaper site={site} contestId="1" tab="records" desktop={false} port={27121} selected="0:1" />,
   );
   await screen.findByText("#11");
   expect(layoutOf(view.container)).toBe("strip");
@@ -644,8 +981,9 @@ it("容器窄而窗口矮时用触发按钮加模态抽屉切换题目", async (
   mockElementRects({ "oj-paper": 600 });
   mockViewportHeight(500);
   serveRecords(twoCodingProblems);
+  // 布局档位测试与默认选题无关，显式钉住第一题。
   const view = render(
-    <OjPaper site={site} contestId="1" tab="records" desktop={false} port={27121} />,
+    <OjPaper site={site} contestId="1" tab="records" desktop={false} port={27121} selected="0:1" />,
   );
   await screen.findByText("#11");
   expect(layoutOf(view.container)).toBe("sheet");
@@ -781,8 +1119,140 @@ it("opens judging result in a modal dialog upon submitting code and can be close
   });
   expect(dialog).toBeInTheDocument();
 
-  // 点击关闭按钮收起弹窗
-  const closeBtn = screen.getByRole("button", { name: "关闭" });
+  // 点击标题栏左上角的统一关闭叉号收起弹窗
+  const closeBtn = screen.getByRole("button", { name: "Close dialog" });
   fireEvent.click(closeBtn);
   await waitFor(() => expect(document.querySelector("m-dialog")).toBeNull());
+});
+
+it("blocks submitting blank code without sending any request", async () => {
+  const programming: Paper = {
+    ...paper,
+    problems: [{ ...paper.problems[0], kind: 0, languages: ["cpp"] }],
+    drafts: {
+      "0:1": { code: "", language: "cpp", options: null, answer: "", revision: 1 },
+    },
+  };
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "get_oj_paper") return programming;
+    if (cmd === "submit_oj") return { id: 999, status: 0, language: "cpp" };
+    return previous(cmd, args);
+  });
+  render(
+    <OjPaper site={site} contestId="1" tab="answer" desktop={false} port={27121} selected="0:1" />,
+  );
+  const submitBtn = await screen.findByRole("button", { name: "提交代码" });
+  // 空代码时按钮直接禁用，用户不会误触。
+  expect(submitBtn).toBeDisabled();
+  fireEvent.click(submitBtn);
+  // 即使点到了（快捷键、状态竞态），也不会发出提交。
+  await act(async () => {});
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "submit_oj")).toBe(false);
+});
+
+it("blocks submitting whitespace-only code", async () => {
+  const programming: Paper = {
+    ...paper,
+    problems: [{ ...paper.problems[0], kind: 0, languages: ["cpp"] }],
+    drafts: {
+      "0:1": { code: "  \n\t\n ", language: "cpp", options: null, answer: "", revision: 1 },
+    },
+  };
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "get_oj_paper") return programming;
+    if (cmd === "submit_oj") return { id: 999, status: 0, language: "cpp" };
+    return previous(cmd, args);
+  });
+  render(
+    <OjPaper site={site} contestId="1" tab="answer" desktop={false} port={27121} selected="0:1" />,
+  );
+  expect(await screen.findByRole("button", { name: "提交代码" })).toBeDisabled();
+  await act(async () => {});
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "submit_oj")).toBe(false);
+});
+
+it("marks a review-capable site and enters the workbench by default", async () => {
+  site.permission = 2;
+  render(<OjPage />);
+  await screen.findByText("测试 OJ");
+  expect(screen.getByText("助教")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "进入班级" }));
+  expect(nav.push).toHaveBeenCalledWith("/study/oj?site=test&view=ta");
+});
+
+it("shows the TA workbench for a review-capable site", async () => {
+  site.permission = 2;
+  search.site = "test";
+  search.view = "ta";
+  render(<OjPage />);
+  expect(await screen.findByText("助教测验")).toBeTruthy();
+  expect(screen.getByText("助教工作台")).toBeTruthy();
+});
+
+it("does not show the TA workbench to a student", async () => {
+  search.site = "test";
+  render(<OjPage />);
+  expect(await screen.findByText("查找班级")).toBeTruthy();
+  expect(screen.queryByText("助教工作台")).toBeNull();
+});
+
+it("returns from a TA problem detail to the problem list", async () => {
+  site.permission = 2;
+  search.site = "test";
+  search.view = "ta";
+  search.contest = "1";
+  search.taView = "problems";
+  search.problem = "0:1";
+  render(<OjPage />);
+  await screen.findByText(/相加/);
+  const handler = currentPageBackHandler();
+  expect(handler).toBeTypeOf("function");
+  await act(async () => {
+    await handler?.();
+  });
+  expect(nav.replace).toHaveBeenLastCalledWith(
+    "/study/oj?site=test&view=ta&contest=1&taView=problems",
+    { resetScroll: true },
+  );
+});
+
+it("explains why the coding submit button is disabled while the code is blank", async () => {
+  const programming: Paper = {
+    ...paper,
+    problems: [{ ...paper.problems[0], kind: 0, languages: ["cpp"] }],
+    drafts: { "0:1": { code: "   \n", language: "cpp", options: null, answer: "", revision: 1 } },
+  };
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "get_oj_paper") return programming;
+    return previous(cmd, args);
+  });
+  render(
+    <OjPaper site={site} contestId="1" tab="answer" desktop={false} port={27121} selected="0:1" />,
+  );
+  expect(await screen.findByRole("button", { name: "提交代码" })).toBeDisabled();
+  // 只有空白字符也算未填写，并且页面直接说明原因，避免「点了没反应」的误解。
+  expect(screen.getByText("请先填写代码再提交。")).toBeInTheDocument();
+});
+
+it("hides the blank-code hint once the code is filled in", async () => {
+  const programming: Paper = {
+    ...paper,
+    problems: [{ ...paper.problems[0], kind: 0, languages: ["cpp"] }],
+    drafts: {
+      "0:1": { code: "int main(){}", language: "cpp", options: null, answer: "", revision: 1 },
+    },
+  };
+  const previous = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "get_oj_paper") return programming;
+    return previous(cmd, args);
+  });
+  render(
+    <OjPaper site={site} contestId="1" tab="answer" desktop={false} port={27121} selected="0:1" />,
+  );
+  expect(await screen.findByRole("button", { name: "提交代码" })).not.toBeDisabled();
+  expect(screen.queryByText("请先填写代码再提交。")).toBeNull();
 });

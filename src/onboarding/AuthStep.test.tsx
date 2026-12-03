@@ -22,12 +22,40 @@ const api = vi.hoisted(() => ({
   consumeAuthFailureNotice: vi.fn(),
 }));
 
+const pairApi = vi.hoisted(() => ({
+  pairLoginHostStart: vi.fn(),
+}));
+
 vi.mock("../auth", () => ({
   useAuth: () => auth,
   beginAuthentication: auth.beginAuthentication,
 }));
 
 vi.mock("./api", () => api);
+
+vi.mock("../pair-login/api", () => pairApi);
+
+vi.mock("../pair-login/HostPanel", () => ({
+  PairHostPanel: ({
+    onCancel,
+    onAuthorized,
+  }: {
+    onCancel: () => void;
+    onAuthorized: (credentials: { campusCardNumber: string; password: string }) => void;
+  }) => (
+    <div>
+      <button
+        type="button"
+        onClick={() => onAuthorized({ campusCardNumber: "654321", password: "remote-pass" })}
+      >
+        交付凭据
+      </button>
+      <button type="button" onClick={onCancel}>
+        取消配对
+      </button>
+    </div>
+  ),
+}));
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
@@ -57,6 +85,22 @@ function fill(container: HTMLElement, campusCard: string, password: string) {
   const fields = container.querySelectorAll("m-text-field");
   typeInto(fields[0] as HTMLElement, campusCard);
   typeInto(fields[1] as HTMLElement, password);
+}
+
+function cardField(container: HTMLElement): HTMLElement {
+  return container.querySelectorAll("m-text-field")[0] as HTMLElement;
+}
+
+function cardInput(container: HTMLElement): HTMLInputElement {
+  const input = cardField(container).shadowRoot?.querySelector("input");
+  if (!input) throw new Error("校园卡号字段尚未升级");
+  return input;
+}
+
+/** material 把校验文案放在 shadow root 的 supporting 行里，标红靠 `--error` 类。 */
+function cardErrorText(container: HTMLElement): string | null {
+  const helper = cardField(container).shadowRoot?.querySelector(".mtrl-text-field__helper--error");
+  return helper?.textContent ?? null;
 }
 
 /**
@@ -119,14 +163,52 @@ describe("AuthStep", () => {
     });
   });
 
-  it("rejects a campus card that is not six digits", async () => {
+  it("marks an incomplete campus card with a red error instead of submitting", async () => {
     const danger = vi.spyOn(toast, "danger").mockReturnValue("toast-id");
     const { container } = render(<Harness />);
     fill(container, "12345", "<PASSWORD>");
     fireEvent.click(await screen.findByRole("button", { name: "登录并继续" }));
 
-    expect(danger).toHaveBeenCalledWith("校园卡号必须是 6 位数字");
+    expect(danger).not.toHaveBeenCalled();
     expect(api.beginSetupAuthentication).not.toHaveBeenCalled();
+    expect(cardErrorText(container)).toBe("校园卡号必须是 6 位数字");
+    expect(cardInput(container).getAttribute("aria-invalid")).toBe("true");
+
+    // 补齐 6 位后错误立即撤销，无需再次提交。
+    typeInto(cardField(container), "123456");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(cardErrorText(container)).toBeNull();
+    expect(cardInput(container).getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("rejects a campus card longer than six digits as soon as it is typed", async () => {
+    const { container } = render(<Harness />);
+    const field = cardField(container);
+    await waitForUpgrade(field);
+
+    typeInto(field, "1234567");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(cardErrorText(container)).toBe("校园卡号必须是 6 位数字");
+    expect(cardInput(container).getAttribute("maxlength")).toBe("6");
+  });
+
+  it("keeps only digits in the campus card field", async () => {
+    const { container } = render(<Harness />);
+    const field = cardField(container);
+    await waitForUpgrade(field);
+
+    typeInto(field, "12ab34");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(cardInput(container).value).toBe("1234");
+    expect(cardErrorText(container)).toBeNull();
   });
 
   it("shows the consumed failure notice as a snackbar", async () => {
@@ -183,6 +265,44 @@ describe("AuthStep", () => {
 
     expect(await screen.findByText("补充校园卡号")).toBeInTheDocument();
     expect(screen.queryByText("账户与个人信息")).not.toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "保存并进入工作台" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "保存并继续" })).toBeInTheDocument();
+  });
+
+  it("starts remote pairing and submits the credentials handed over by the peer", async () => {
+    pairApi.pairLoginHostStart.mockResolvedValue({
+      status: "waiting",
+      code: "A1B2C3",
+      deepLink: "your-szu-life://page/pair-login?secret=" + "a".repeat(64),
+      expiresAtMs: 1,
+    });
+    render(<Harness />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "远程授权登录" }));
+    await vi.waitFor(() => expect(pairApi.pairLoginHostStart).toHaveBeenCalledTimes(1));
+    // 配对期间底栏不提供「登录并继续」。
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", { name: "登录并继续" })).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "交付凭据" }));
+    await vi.waitFor(() => {
+      expect(api.beginSetupAuthentication).toHaveBeenCalledWith("654321", "remote-pass");
+    });
+  });
+
+  it("returns to the manual form when pairing is cancelled", async () => {
+    pairApi.pairLoginHostStart.mockResolvedValue({
+      status: "waiting",
+      code: "A1B2C3",
+      deepLink: "your-szu-life://page/pair-login?secret=" + "a".repeat(64),
+      expiresAtMs: 1,
+    });
+    const { container } = render(<Harness />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "远程授权登录" }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消配对" }));
+
+    await vi.waitFor(() => expect(container.querySelectorAll("m-text-field").length).toBe(2));
+    expect(screen.getByRole("button", { name: "登录并继续" })).toBeInTheDocument();
   });
 });

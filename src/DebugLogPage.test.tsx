@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import DebugLogPage from "./DebugLogPage";
 
 const navigate = vi.fn();
@@ -19,7 +19,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
-  openPath: vi.fn().mockResolvedValue(undefined),
   revealItemInDir: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -59,6 +58,10 @@ describe("debug log page", () => {
     listeners.clear();
     vi.mocked(invoke).mockImplementation(async (command, args) => {
       if (command === "get_debug_mode") return { enabled: true, logCount: 0 };
+      if (command === "get_analytics_settings") return { enabled: true };
+      if (command === "save_analytics_settings") {
+        return (args as { settings?: { enabled: boolean } })?.settings;
+      }
       if (command === "get_log_info") return mockLogInfo;
       if (command === "set_log_level") {
         const { level } = (args ?? {}) as { level: string };
@@ -88,7 +91,7 @@ describe("debug log page", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("loads log overview and enables quick opening via opener plugin", async () => {
+  it("loads log overview and opens today log through the backend command", async () => {
     render(<DebugLogPage />);
 
     expect(await screen.findByText("日志文件概览")).toBeInTheDocument();
@@ -100,7 +103,9 @@ describe("debug log page", () => {
     // Click "打开今日日志"
     fireEvent.click(screen.getByRole("button", { name: /打开今日日志/ }));
     await waitFor(() => {
-      expect(openPath).toHaveBeenCalledWith("/tmp/app_logs/your-szu-life_2026-10-25.log");
+      expect(invoke).toHaveBeenCalledWith("open_log_file", {
+        path: "/tmp/app_logs/your-szu-life_2026-10-25.log",
+      });
     });
 
     // Click "在文件管理器中显示"
@@ -114,9 +119,9 @@ describe("debug log page", () => {
     render(<DebugLogPage />);
     await screen.findByText("日志文件概览");
 
-    // Click "DEBUG" level button
-    const debugBtn = screen.getByRole("button", { name: /DEBUG/ });
-    fireEvent.click(debugBtn);
+    // Click the "DEBUG" radio in the retention level group.
+    const debugRadio = screen.getByRole("radio", { name: /DEBUG/ });
+    fireEvent.click(debugRadio);
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("set_log_level", { level: "DEBUG" });
@@ -150,6 +155,23 @@ describe("debug log page", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("toggles anonymous analytics and persists the choice", async () => {
+    render(<DebugLogPage />);
+    await screen.findByText("日志文件概览");
+
+    const analyticsSwitch = await screen.findByRole("switch", { name: "匿名使用统计" });
+    expect(analyticsSwitch).toBeChecked();
+
+    fireEvent.change(analyticsSwitch, { target: { checked: false } });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("save_analytics_settings", {
+        settings: { enabled: false },
+      });
+    });
+    expect(analyticsSwitch).not.toBeChecked();
+  });
+
   it("restarts onboarding without resetting settings", async () => {
     render(<DebugLogPage />);
     await screen.findByText("初始化设置");
@@ -160,5 +182,23 @@ describe("debug log page", () => {
       expect(invoke).toHaveBeenCalledWith("restart_onboarding");
     });
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("exits demo mode through set_demo_mode and shows the demo banner", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_debug_mode") return { enabled: true, demoMode: true, logCount: 0 };
+      if (command === "get_analytics_settings") return { enabled: true };
+      if (command === "get_log_info") return mockLogInfo;
+      return undefined;
+    });
+
+    render(<DebugLogPage />);
+    expect(await screen.findByText("演示模式进行中")).toBeInTheDocument();
+
+    const exitButton = screen.getByRole("button", { name: /退出演示模式/ });
+    fireEvent.click(exitButton);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("set_demo_mode", { enabled: false });
+    });
   });
 });

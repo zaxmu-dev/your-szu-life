@@ -26,22 +26,26 @@ describe("ProfileForm toast error notifications", () => {
     const dangerSpy = vi.spyOn(toast, "danger").mockReturnValue("toast-id");
     render(<ProfileForm onSaved={vi.fn()} />);
 
-    const submitBtn = screen.getByRole("button", { name: "保存并进入工作台" });
+    const submitBtn = screen.getByRole("button", { name: "保存" });
     fireEvent.click(submitBtn);
 
     expect(dangerSpy).toHaveBeenCalledWith("学号必须是 10 位数字");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("sends toast.danger when campus card number is invalid", () => {
+  it("marks an invalid campus card number with a red error instead of a toast", async () => {
     const dangerSpy = vi.spyOn(toast, "danger").mockReturnValue("toast-id");
     render(<ProfileForm initial={{ studentId: "1234567890" }} onSaved={vi.fn()} />);
 
-    const submitBtn = screen.getByRole("button", { name: "保存并进入工作台" });
-    fireEvent.click(submitBtn);
+    const field = document.querySelectorAll("m-text-field")[2] as HTMLElement;
+    await waitForUpgrade(field);
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
-    expect(dangerSpy).toHaveBeenCalledWith("校园卡号必须是 6 位数字");
+    expect(dangerSpy).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(field.shadowRoot!.querySelector(".mtrl-text-field__helper--error")?.textContent).toBe(
+      "校园卡号必须是 6 位数字",
+    );
   });
 
   it("sends toast.danger when password is empty for initial setup", () => {
@@ -53,7 +57,7 @@ describe("ProfileForm toast error notifications", () => {
       />,
     );
 
-    const submitBtn = screen.getByRole("button", { name: "保存并进入工作台" });
+    const submitBtn = screen.getByRole("button", { name: "保存" });
     fireEvent.click(submitBtn);
 
     expect(dangerSpy).toHaveBeenCalledWith("密码不能为空");
@@ -71,12 +75,12 @@ describe("ProfileForm toast error notifications", () => {
       />,
     );
 
-    const submitBtn = screen.getByRole("button", { name: "保存并进入工作台" });
+    const submitBtn = screen.getByRole("button", { name: "保存" });
     fireEvent.click(submitBtn);
 
     await vi.waitFor(() => {
       expect(dangerSpy).toHaveBeenCalledWith("保存账户资料失败", {
-        description: "Error: 网络超时",
+        description: "网络超时",
       });
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -107,7 +111,7 @@ describe("ProfileForm toast error notifications", () => {
     });
     expect(input.value).toBe("123456");
 
-    fireEvent.click(screen.getByRole("button", { name: "保存并进入工作台" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("confirm_profile", {
         input: {

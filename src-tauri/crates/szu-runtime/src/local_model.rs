@@ -1,0 +1,410 @@
+use reqwest::Url;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::Emitter;
+
+pub const GITHUB_ACCELERATORS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../github-accelerator.json"));
+pub const HUGGINGFACE_ACCELERATORS: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../huggingface-accelerator.json"));
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub revision: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub url: String,
+}
+
+impl Manifest {
+    pub fn load(json_str: &str, model_label: &str) -> Result<Self, String> {
+        let manifest: Self = serde_json::from_str(json_str)
+            .map_err(|e| format!("{model_label} 模型配置格式错误：{e}"))?;
+        if manifest.revision.trim().is_empty() || manifest.sha256.len() != 64 || manifest.bytes == 0
+        {
+            return Err(format!("{model_label} 模型配置未通过校验"));
+        }
+        let url =
+            Url::parse(&manifest.url).map_err(|_| format!("{model_label} 模型下载地址无效"))?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(format!("{model_label} 模型下载地址必须是无凭据 HTTPS 地址"));
+        }
+        Ok(manifest)
+    }
+
+    pub fn verify(&self, path: &Path) -> bool {
+        let Ok(metadata) = fs::metadata(path) else {
+            return false;
+        };
+        if metadata.len() != self.bytes {
+            return false;
+        }
+        let Ok(mut file) = File::open(path) else {
+            return false;
+        };
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buffer[..n]),
+                Err(_) => return false,
+            }
+        }
+        let digest = szu_core::hex::encode(&hasher.finalize());
+        digest == self.sha256
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDownloadProgress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub port: u16,
+    pub num_pieces: u32,
+    pub piece_length: u64,
+    pub bitfield: Option<String>,
+    pub connections: u32,
+    pub is_resumed: bool,
+    pub resumed_bytes: u64,
+    pub total_active_tasks: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+pub enum ModelDownloadChannelEvent {
+    Status(LocalModelStatus),
+    Progress(ModelDownloadProgress),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelStatus {
+    pub status: String,
+    pub revision: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub source: Option<String>,
+    pub error: Option<String>,
+    pub downloaded_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub speed_bytes_per_sec: Option<u64>,
+}
+
+pub fn mirror_candidates(primary_url: &str) -> Vec<(String, Url)> {
+    let mut mirrors = Vec::new();
+    let Ok(primary) = Url::parse(primary_url) else {
+        return mirrors;
+    };
+    let host = primary.host_str().unwrap_or_default();
+
+    if host.contains("huggingface") {
+        if let Ok(values) = serde_json::from_str::<Vec<String>>(HUGGINGFACE_ACCELERATORS) {
+            for prefix in values {
+                let Ok(base) = Url::parse(&prefix) else {
+                    continue;
+                };
+                if base.scheme() != "https"
+                    || !base.username().is_empty()
+                    || base.password().is_some()
+                {
+                    continue;
+                }
+                let path = primary.path().trim_start_matches('/');
+                if let Ok(url) = base.join(path) {
+                    mirrors.push(("huggingface-accelerator".into(), url));
+                }
+            }
+        }
+    } else if host.contains("github") {
+        if let Ok(values) = serde_json::from_str::<Vec<String>>(GITHUB_ACCELERATORS) {
+            for prefix in values {
+                let candidate = format!("{prefix}{primary}");
+                if let Ok(url) = Url::parse(&candidate) {
+                    if url.scheme() == "https"
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                    {
+                        mirrors.push(("github-accelerator".into(), url));
+                    }
+                }
+            }
+        }
+    }
+    mirrors
+}
+
+pub struct LocalModelStore {
+    pub manifest: Manifest,
+    pub cache: PathBuf,
+    pub state: Mutex<LocalModelStatus>,
+    pub operation: Mutex<()>,
+    pub model_name: &'static str,
+    pub progress_event: &'static str,
+    pub status_event: &'static str,
+}
+
+impl LocalModelStore {
+    pub fn new(
+        manifest: Manifest,
+        cache: PathBuf,
+        model_name: &'static str,
+        progress_event: &'static str,
+        status_event: &'static str,
+    ) -> Self {
+        let initial_status = LocalModelStatus {
+            status: "missing".into(),
+            revision: manifest.revision.clone(),
+            sha256: manifest.sha256.clone(),
+            bytes: manifest.bytes,
+            source: None,
+            error: None,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed_bytes_per_sec: None,
+        };
+        Self {
+            manifest,
+            cache,
+            state: Mutex::new(initial_status),
+            operation: Mutex::new(()),
+            model_name,
+            progress_event,
+            status_event,
+        }
+    }
+
+    pub fn target(&self) -> PathBuf {
+        self.cache.join(format!("{}.onnx", self.manifest.sha256))
+    }
+
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        let target = self.target();
+        if !self.manifest.verify(&target) {
+            return Err(format!("{}_missing", self.model_name.to_lowercase()));
+        }
+        fs::read(target).map_err(|_| format!("{}_invalid", self.model_name.to_lowercase()))
+    }
+
+    pub fn status(&self) -> LocalModelStatus {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn set_status(&self, status: &str, source: Option<String>, error: Option<String>) {
+        let mut value = self.state.lock().unwrap();
+        value.status = status.into();
+        value.source = source;
+        value.error = error;
+        if status != "downloading" {
+            value.downloaded_bytes = None;
+            value.total_bytes = None;
+            value.speed_bytes_per_sec = None;
+        }
+    }
+
+    pub fn refresh_from_disk(&self) {
+        let target = self.target();
+        if self.manifest.verify(&target) {
+            self.set_status("ready", Some("cache".into()), None);
+            return;
+        }
+        self.set_status("missing", None, None);
+    }
+
+    pub fn download(
+        &self,
+        app: Option<&tauri::AppHandle>,
+        channel: Option<&tauri::ipc::Channel<ModelDownloadChannelEvent>>,
+        force: bool,
+    ) -> Result<(), String> {
+        let _guard = self.operation.lock().unwrap();
+        if !force {
+            self.refresh_from_disk();
+        }
+        if !force && self.state.lock().unwrap().status == "ready" {
+            return Ok(());
+        }
+        self.set_status("downloading", None, None);
+
+        let temporary = self
+            .cache
+            .join(format!("{}.download", self.manifest.sha256));
+
+        if force {
+            let _ = fs::remove_file(&temporary);
+            let _ = fs::remove_file(
+                self.cache
+                    .join(format!("{}.download.aria2", self.manifest.sha256)),
+            );
+        }
+
+        // 1. 尝试使用 aria2c 多源并发下载
+        let mut uris = vec![self.manifest.url.clone()];
+        for (_source_name, mirror_url) in mirror_candidates(&self.manifest.url) {
+            uris.push(mirror_url.to_string());
+        }
+
+        let aria_options = szu_download::aria2::DownloadJobOptions {
+            uris,
+            prioritized_uris: Vec::new(),
+            target: szu_download::aria2::DownloadTarget::local(
+                self.cache.clone(),
+                self.cache.to_string_lossy().into_owned(),
+            ),
+            filename: format!("{}.download", self.manifest.sha256),
+            expected_sha256: Some(self.manifest.sha256.clone()),
+            expected_size: Some(self.manifest.bytes),
+            headers: Vec::new(),
+        };
+
+        let progress_event = self.progress_event;
+        let app_handle_opt = app.cloned();
+        let channel_opt = channel.cloned();
+
+        let aria_res = tauri::async_runtime::block_on(szu_download::aria2::download_with_aria2(
+            app,
+            aria_options,
+            move |prog| {
+                let payload = ModelDownloadProgress {
+                    downloaded_bytes: prog.downloaded_bytes,
+                    total_bytes: prog.total_bytes,
+                    speed_bytes_per_sec: prog.speed_bytes_per_sec,
+                    port: prog.port,
+                    num_pieces: prog.num_pieces,
+                    piece_length: prog.piece_length,
+                    bitfield: prog.bitfield,
+                    connections: prog.connections,
+                    is_resumed: prog.is_resumed,
+                    resumed_bytes: prog.resumed_bytes,
+                    total_active_tasks: prog.total_active_tasks,
+                };
+                if let Some(ref ch) = channel_opt {
+                    let _ = ch.send(ModelDownloadChannelEvent::Progress(payload.clone()));
+                }
+                if let Some(ref handle) = app_handle_opt {
+                    let _ = handle.emit(progress_event, payload);
+                }
+            },
+        ));
+
+        match aria_res {
+            Ok(downloaded_path) => {
+                if self.target().exists() {
+                    let _ = fs::remove_file(self.target());
+                }
+                if let Err(e) = fs::rename(&downloaded_path, self.target()) {
+                    let err = format!("安装 {} 模型失败：{e}", self.model_name);
+                    self.set_status("error", None, Some(err.clone()));
+                    return Err(err);
+                }
+                self.set_status("ready", Some("aria2".to_string()), None);
+                Ok(())
+            }
+            Err(e) => {
+                let err = format!("aria2c 下载 {} 模型失败: {e}", self.model_name);
+                self.set_status("error", None, Some(err.clone()));
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn download_command(
+        self: Arc<Self>,
+        app: tauri::AppHandle,
+        channel: Option<tauri::ipc::Channel<ModelDownloadChannelEvent>>,
+        force: bool,
+    ) -> Result<LocalModelStatus, String> {
+        self.set_status("downloading", None, None);
+        let mut downloading_status = self.state.lock().unwrap().clone();
+        downloading_status.downloaded_bytes = Some(0);
+        downloading_status.total_bytes = Some(downloading_status.bytes);
+        downloading_status.speed_bytes_per_sec = Some(0);
+        if let Some(ref ch) = channel {
+            let _ = ch.send(ModelDownloadChannelEvent::Status(
+                downloading_status.clone(),
+            ));
+        }
+        let _ = app.emit(self.status_event, downloading_status);
+
+        let background = self.clone();
+        let app_handle = app.clone();
+        let status_event = self.status_event;
+        let channel_clone = channel.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = background.download(Some(&app_handle), channel_clone.as_ref(), force);
+            let status = background.state.lock().unwrap().clone();
+            if let Some(ref ch) = channel_clone {
+                let _ = ch.send(ModelDownloadChannelEvent::Status(status.clone()));
+            }
+            let _ = app_handle.emit(status_event, status);
+            result
+        })
+        .await
+        .map_err(|_| format!("{} 模型下载任务崩溃", self.model_name))??;
+
+        Ok(self.status())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::RngExt;
+
+    #[test]
+    fn test_mirror_candidates_for_huggingface() {
+        let candidates = mirror_candidates(
+            "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx",
+        );
+        assert!(!candidates.is_empty());
+        for (name, url) in &candidates {
+            assert_eq!(name, "huggingface-accelerator");
+            assert!(url.path().ends_with("onnx/model_quantized.onnx"));
+        }
+    }
+
+    #[test]
+    fn test_mirror_candidates_for_github() {
+        let candidates = mirror_candidates(
+            "https://raw.githubusercontent.com/sml2h3/ddddocr/master/ddddocr/common.onnx",
+        );
+        assert!(!candidates.is_empty());
+        for (name, url) in &candidates {
+            assert_eq!(name, "github-accelerator");
+            assert!(url.to_string().contains("raw.githubusercontent.com"));
+        }
+    }
+
+    #[test]
+    fn test_mirror_random_selection_exhaustion() {
+        let mut available = mirror_candidates(
+            "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx",
+        );
+        let initial_count = available.len();
+        let mut selected = Vec::new();
+
+        while !available.is_empty() {
+            let index = rand::rng().random_range(0..available.len());
+            let (name, url) = available.swap_remove(index);
+            assert!(!selected.contains(&url));
+            selected.push(url);
+            let _ = name;
+        }
+
+        assert_eq!(selected.len(), initial_count);
+    }
+}

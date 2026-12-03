@@ -1,6 +1,7 @@
 package `in`.rinne.your_szu_life
 
 import android.os.Bundle
+import android.content.Intent
 import android.content.res.Configuration
 import android.view.View
 import android.view.Window
@@ -22,6 +23,8 @@ abstract class ApplicationBackActivity : TauriActivity(), app.tauri.AppBackNavig
   /** Web 端最近推来的系统栏颜色，跨 WebView 重建保留。 */
   private var pushedStatusBarColor: Int? = null
   private var pushedNavigationBarColor: Int? = null
+  /** 缩放策略按文档归属重放，只在真的换了类别时写入。 */
+  private val mobileViewport = MobileViewport()
   internal val authenticationContent: View? get() = chrome?.root
 
   internal fun setAuthenticationPresented(value: Boolean) {
@@ -69,6 +72,17 @@ abstract class ApplicationBackActivity : TauriActivity(), app.tauri.AppBackNavig
   }
 
   /**
+   * 缩放策略的接线点：原生栏与缩放共用同一个「本地/外部页面」判定，
+   * 进外部页放开双指缩放，回本地页重新锁死。
+   *
+   * 传 null 表示还没有 WebView（首帧之前），等 WebView 挂上再应用。
+   */
+  internal fun applyMobileViewport(webView: WebView?, localDocument: Boolean) {
+    val target = webView ?: return
+    mobileViewport.apply(target, localDocument)
+  }
+
+  /**
    * Web 端推来的状态栏颜色（上方顶栏的当前颜色，滚动时会变）。
    * 传 null 表示退回主题色。
    */
@@ -81,6 +95,16 @@ abstract class ApplicationBackActivity : TauriActivity(), app.tauri.AppBackNavig
   internal fun setChromeNavigationBarColor(color: Int?) {
     pushedNavigationBarColor = color
     applySystemBars()
+  }
+
+  /**
+   * Web 端推来的通知强调色（M3 primary）。
+   *
+   * 只落盘，不动窗口：课程实时活动可能在应用进程被回收后才发布，必须能从
+   * SharedPreferences 读回同一套配色。传 null 表示退回主题色。
+   */
+  internal fun setNotificationAccent(color: Int?) {
+    NotificationBrand.saveAccent(this, color)
   }
 
   private fun applySystemBars() {
@@ -124,8 +148,11 @@ abstract class ApplicationBackActivity : TauriActivity(), app.tauri.AppBackNavig
     com.google.android.material.color.DynamicColors.applyToActivityIfAvailable(this)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    WebviewCookieBridge.bindContext(this)
     AuthWindowBridge.created(this)
     WallpaperColorBridge.bindActivity(this)
+    // SAF 目录选择器需要 Activity 与它自己的 onActivityResult。
+    StorageDirectoryBridge.bindActivity(this)
     // 边到边绘制是 Android 15 的强制行为：系统栏不会自己上色，由应用把这条带状区域
     // 画成与 WebView 相同的底色（Web 端推送 chrome-surface 后即换成页面真实底色）。
     applySystemBars()
@@ -150,6 +177,8 @@ abstract class ApplicationBackActivity : TauriActivity(), app.tauri.AppBackNavig
       super.setContentView(view)
       return
     }
+    // 最靠前的时机：WebView 刚挂上就按「本地页面」锁一次，首帧不会先被放大再收回。
+    applyMobileViewport(view, localDocument = true)
     chrome?.dispose()
     val next = NativeWebViewChrome(this, view)
     chrome = next
@@ -190,15 +219,23 @@ abstract class ApplicationBackActivity : TauriActivity(), app.tauri.AppBackNavig
     applySystemBars()
   }
 
+  /** SAF 文件夹选择器的结果；其它请求交回框架默认处理。 */
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    if (StorageDirectoryBridge.onActivityResult(requestCode, resultCode, data)) return
+    super.onActivityResult(requestCode, resultCode, data)
+  }
+
   override fun onDestroy() {
     AuthWindowBridge.destroyed(this)
     WallpaperColorBridge.unbindActivity()
+    StorageDirectoryBridge.unbindActivity(this)
     authWebView = null
     authBack.remove()
     chrome?.dispose()
     chrome = null
     applicationBack?.dispose()
     applicationBack = null
+    mobileViewport.release()
     super.onDestroy()
   }
 }

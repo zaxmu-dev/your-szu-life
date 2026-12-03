@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
 import { listen } from "@tauri-apps/api/event";
+import { isAndroidPlatform } from "./os-info";
 import { mockElementRects } from "./test-layout";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -15,6 +16,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
 }));
+
+vi.mock("./os-info", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./os-info")>();
+  return { ...actual, isAndroidPlatform: vi.fn(async () => false) };
+});
 
 function renderRouterApp(initialEntry = "/settings") {
   const history = createMemoryHistory({
@@ -27,6 +33,7 @@ function renderRouterApp(initialEntry = "/settings") {
 describe("SettingsPage multi-tab and unified local model card", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(isAndroidPlatform).mockResolvedValue(false);
     mockElementRects({ "adaptive-tabs": 1400 });
     vi.stubGlobal(
       "ResizeObserver",
@@ -69,10 +76,31 @@ describe("SettingsPage multi-tab and unified local model card", () => {
           source: "cache",
         };
       }
-      if (command === "get_uooc_ai_connections") {
+      if (command === "get_ai_config") {
         return {
-          main: { baseUrl: "https://example.org/v1", hasKey: true },
-          jev: { baseUrl: "https://api.typesafe.ai/v1", hasKey: false },
+          providers: [
+            {
+              id: "p",
+              vendor: "openai",
+              name: "Test Provider",
+              protocol: "openAiCompatible",
+              baseUrl: "https://example.org/v1",
+              models: [
+                {
+                  id: "test-model",
+                  name: "Test Model",
+                  url: "https://example.org/v1/chat/completions",
+                  toolCalling: true,
+                  vision: false,
+                  maxInputTokens: 119808,
+                  maxOutputTokens: 8192,
+                },
+              ],
+              hasKey: true,
+              builtin: false,
+            },
+          ],
+          default: { providerId: "p", model: "test-model" },
         };
       }
       if (command === "get_proxy_settings") {
@@ -86,10 +114,40 @@ describe("SettingsPage multi-tab and unified local model card", () => {
           campusThroughProxy: false,
         };
       }
+      if (command === "get_mesh_status") {
+        return {
+          enabled: false,
+          campusAccess: false,
+          running: false,
+          deviceId: "device-test",
+          deviceName: "测试设备",
+          overlayIp: null,
+          apiPort: null,
+          error: null,
+        };
+      }
+      if (command === "list_mesh_devices") return [];
+      if (command === "get_permission_states") {
+        return [
+          { id: "notifications", status: "granted", canRequest: false },
+          { id: "promotedNotifications", status: "unsupported", canRequest: false },
+          { id: "location", status: "granted", canRequest: false },
+          { id: "nearbyWifi", status: "granted", canRequest: false },
+          { id: "camera", status: "granted", canRequest: false },
+          { id: "installPackages", status: "granted", canRequest: false },
+          { id: "exactAlarm", status: "granted", canRequest: false },
+          { id: "autoStart", status: "manual", canRequest: false },
+          { id: "batteryOptimization", status: "granted", canRequest: false },
+        ];
+      }
+      if (command === "get_startup_settings") {
+        return { autostart: true, silent: false, supported: true };
+      }
       if (command === "get_mcp_server_status") {
         return {
           running: true,
           port: 53901,
+          preferredPort: 53901,
           endpoint: "http://127.0.0.1:53901/mcp",
         };
       }
@@ -105,26 +163,78 @@ describe("SettingsPage multi-tab and unified local model card", () => {
   it("renders the settings tabs and defaults to 个人信息 without privacy storage card", async () => {
     renderRouterApp("/settings");
 
-    expect(await screen.findByRole("tab", { name: /个人信息/ })).toBeInTheDocument();
+    // 平台判定是异步的，后台 tab 出现后 tab 列表才稳定；之后都用同步查询，
+    // 避免拿到列表重建前的旧节点。
+    expect(await screen.findByRole("tab", { name: /后台/ })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /个人信息/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /外观/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /通知/ })).toBeInTheDocument();
+    // 权限 tab 只在 Android 出现。
+    expect(screen.queryByRole("tab", { name: /权限/ })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /网络/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /本地模型/ })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /AI配置/ })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /AI 配置/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /MCP/ })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /设置迁移/ })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /同步/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /快捷键/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /关于/ })).toBeInTheDocument();
     // 调试是开发者 tab，只在调试模式启用后出现。
     expect(screen.queryByRole("tab", { name: /调试/ })).not.toBeInTheDocument();
 
     // Default tab shows ProfileForm
-    expect(screen.getByText("确认账户资料")).toBeInTheDocument();
+    expect(screen.getByText("账户与个人信息")).toBeInTheDocument();
+    // 远程授权入口属于个人信息页，不在同步页。
+    expect(screen.getByText("授权其他设备登录")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始授权" })).toBeInTheDocument();
 
     // Privacy storage card must NOT be present
     expect(screen.queryByText("隐私信息存储")).not.toBeInTheDocument();
     expect(screen.queryByText("当前使用系统密钥环")).not.toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("get_credential_storage_status");
+  });
+
+  it("shows the permissions tab and page on Android", async () => {
+    vi.mocked(isAndroidPlatform).mockResolvedValue(true);
+    renderRouterApp("/settings?tab=permissions");
+
+    expect(await screen.findByRole("tab", { name: /权限/ })).toBeInTheDocument();
+    // 后台 tab 只影响桌面端，Android 不渲染。
+    expect(screen.queryByRole("tab", { name: /后台/ })).not.toBeInTheDocument();
+    expect(await screen.findByText("需要你授权的权限")).toBeInTheDocument();
+    expect(screen.getByText("POST_NOTIFICATIONS")).toBeInTheDocument();
+    expect(screen.getByText("后台自启动")).toBeInTheDocument();
+    expect(screen.getByText("电池优化白名单")).toBeInTheDocument();
+  });
+
+  it("falls back to 个人信息 when ?tab=background is opened on Android", async () => {
+    vi.mocked(isAndroidPlatform).mockResolvedValue(true);
+    renderRouterApp("/settings?tab=background");
+
+    expect(await screen.findByText("账户与个人信息")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /后台/ })).not.toBeInTheDocument();
+  });
+
+  it("switches to 后台 tab and displays BackgroundSettings on desktop", async () => {
+    const { testRouter } = renderRouterApp("/settings");
+
+    await screen.findByRole("tab", { name: /后台/ });
+    fireEvent.click(screen.getByRole("tab", { name: /后台/ }));
+
+    await waitFor(() => {
+      expect(testRouter.state.location.search).toMatchObject({ tab: "background" });
+    });
+
+    expect(await screen.findByText("启动与后台")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "开机自启" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "静默启动" })).toBeInTheDocument();
+  });
+
+  it("falls back to 个人信息 when ?tab=permissions is opened on desktop", async () => {
+    renderRouterApp("/settings?tab=permissions");
+
+    expect(await screen.findByText("账户与个人信息")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /权限/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("需要你授权的权限")).not.toBeInTheDocument();
   });
 
   it("switches to 网络 tab and displays NetworkSettings", async () => {
@@ -167,22 +277,22 @@ describe("SettingsPage multi-tab and unified local model card", () => {
     expect(await screen.findByText("本地离线模型")).toBeInTheDocument();
     expect(screen.getByText("ddddocr")).toBeInTheDocument();
     expect(screen.getByText("BGE-small-zh-v1.5 (量化版)")).toBeInTheDocument();
-    expect(screen.getByText("选课系统与在线评测（OJ）验证码离线识别")).toBeInTheDocument();
-    expect(screen.getByText("UOOC 题库检索与语义相似度计算")).toBeInTheDocument();
+    expect(screen.getAllByText(/选课系统与在线评测（OJ）验证码离线/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/UOOC 题库检索与语义相似度计算/).length).toBeGreaterThan(0);
   });
 
-  it("switches to AI配置 tab and displays AiConnectionSettings", async () => {
+  it("switches to AI配置 tab and displays the provider manager", async () => {
     const { testRouter } = renderRouterApp("/settings");
 
-    await screen.findByRole("tab", { name: /AI配置/ });
-    fireEvent.click(screen.getByRole("tab", { name: /AI配置/ }));
+    await screen.findByRole("tab", { name: /AI 配置/ });
+    fireEvent.click(screen.getByRole("tab", { name: /AI 配置/ }));
 
     await waitFor(() => {
       expect(testRouter.state.location.search).toMatchObject({ tab: "ai" });
     });
 
-    expect(await screen.findByText("AI 连接")).toBeInTheDocument();
-    expect(screen.getByLabelText("主模型 API 地址")).toBeInTheDocument();
+    expect(await screen.findByText("模型提供商")).toBeInTheDocument();
+    expect((await screen.findAllByText("Test Provider")).length).toBeGreaterThan(0);
   });
 
   it("switches to MCP tab and displays MCP endpoint and prompt", async () => {
@@ -201,18 +311,19 @@ describe("SettingsPage multi-tab and unified local model card", () => {
     expect(screen.getByText("复制安装提示词")).toBeInTheDocument();
   });
 
-  it("switches to 设置迁移 tab and displays SettingsTransfer", async () => {
+  it("switches to 同步 tab and displays SettingsSync", async () => {
     const { testRouter } = renderRouterApp("/settings");
 
-    await screen.findByRole("tab", { name: /设置迁移/ });
-    fireEvent.click(screen.getByRole("tab", { name: /设置迁移/ }));
+    await screen.findByRole("tab", { name: /同步/ });
+    fireEvent.click(screen.getByRole("tab", { name: /同步/ }));
 
     await waitFor(() => {
-      expect(testRouter.state.location.search).toMatchObject({ tab: "transfer" });
+      expect(testRouter.state.location.search).toMatchObject({ tab: "sync" });
     });
 
-    expect(await screen.findByText("加密导出")).toBeInTheDocument();
-    expect(screen.getByText("导入到此设备")).toBeInTheDocument();
+    expect(await screen.findByText("设备同步")).toBeInTheDocument();
+    expect(screen.getByText("网络内的设备")).toBeInTheDocument();
+    expect(screen.queryByText("授权其他设备登录")).not.toBeInTheDocument();
   });
 
   it("switches to 快捷键 tab and displays ShortcutsTable", async () => {
@@ -226,7 +337,7 @@ describe("SettingsPage multi-tab and unified local model card", () => {
     });
 
     expect(await screen.findByText("命令面板快捷指令对照表")).toBeInTheDocument();
-    expect(screen.getByText("上课时间表")).toBeInTheDocument();
+    expect(screen.getByText("课表")).toBeInTheDocument();
     expect(screen.getByText("OJ首页")).toBeInTheDocument();
     expect(screen.getByText("最近班级测验")).toBeInTheDocument();
     expect(screen.getByText("UOOC任务tab")).toBeInTheDocument();
@@ -246,7 +357,7 @@ describe("SettingsPage multi-tab and unified local model card", () => {
   it("direct navigation to /settings?tab=ai opens the AI配置 tab directly", async () => {
     renderRouterApp("/settings?tab=ai");
 
-    expect(await screen.findByText("AI 连接")).toBeInTheDocument();
+    expect(await screen.findByText("模型提供商")).toBeInTheDocument();
   });
 
   it("opens the about tab directly and renders the app info panel", async () => {

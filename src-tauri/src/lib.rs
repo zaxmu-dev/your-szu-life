@@ -1,38 +1,16 @@
 #![recursion_limit = "512"]
 
 mod app;
-mod app_content;
-pub(crate) mod appearance;
-pub(crate) mod aria2;
-mod auth;
-mod campus_network;
-mod campus_payments;
 #[cfg(desktop)]
 mod desktop;
-mod embedding_model;
-mod enrollment;
-pub(crate) mod ipc_channel;
-pub(crate) mod local_model;
+mod integration;
 pub mod mcp;
-pub(crate) mod migrations;
-pub(crate) mod netproxy;
-mod notification;
-pub(crate) mod logging;
-mod ocr;
-mod oj;
-mod onboarding;
-mod preferences;
-#[cfg(target_os = "android")]
-mod platform_tls;
-mod settings;
-mod storage;
-mod uooc;
 
-pub use auth::{
+pub use szu_core::auth::{
     model::{AccountProfileInput, AccountProfileView, AuthState, UserDataView},
     AuthStore,
 };
-pub use campus_network::model::{
+pub use szu_core::campus_network::model::{
     DormCredentialMode, DormLoginLogView, DormLoginResultView, DormLoginState, DormLoginStatusView,
     DormNetworkSettingsInput, DormNetworkSettingsView, DormPortalSessionInfo,
     NetworkConnectionState, NetworkLogoutOutcome, NetworkLogoutResultView, NetworkOverviewView,
@@ -45,5 +23,7 @@ pub fn run() {
     app::run();
 }
 
+#[cfg(test)]
+mod migration_tests;
 #[cfg(test)]
 mod tests;

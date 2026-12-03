@@ -1,0 +1,569 @@
+use super::*;
+use crate::uooc::{
+    ai,
+    model::*,
+    tests::{course, ok, root, service_test, wait_finished, Server},
+};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+const HTML: &str = r#"<form method="post" action="/exam/commit"><input type="hidden" name="task_id" value="99"><input type="hidden" name="nonce" value="private-form-token"><div class="queContainer" id="q1"><div class="ti-q">2+2?</div><label class="ti-a"><input type="radio" name="answers[1]" value="a">4</label><label class="ti-a"><input type="radio" name="answers[1]" value="b">5</label></div></form>"#;
+fn json_response(v: Value) -> (u16, Vec<u8>, String) {
+    (
+        200,
+        serde_json::to_vec(&v).unwrap(),
+        "Content-Type: application/json\r\n".into(),
+    )
+}
+fn completion(answer: &str) -> Value {
+    json!({"id":"test","object":"chat.completion","created":0,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":json!({"answers":[answer]}).to_string()},"finish_reason":"stop"}]})
+}
+fn ready(service: &Service) {
+    service.change(|s| {
+        s.session = SessionStatus::Ready;
+        s.user = Some(User {
+            id: "7".into(),
+            name: "test".into(),
+        });
+        s.courses = vec![course("42")];
+        // 单测不得访问真实题库服务：指向必然拒绝连接的本地端口，保持流程走本地题库与 AI。
+        s.settings.qa_server_url = "http://127.0.0.1:1".into();
+    });
+}
+
+fn set_ai(service: &Service, base_url: &str, key: &str) {
+    let mut config = szu_ai::Config::default();
+    config
+        .upsert(szu_ai::UpsertProviderInput {
+            id: None,
+            name: "test".into(),
+            vendor: szu_ai::Vendor::OpenAi,
+            base_url: base_url.into(),
+            api_key: Some(key.into()),
+            clear_key: false,
+            models: Some(vec![szu_ai::ModelConfig {
+                id: "test".into(),
+                ..szu_ai::ModelConfig::default()
+            }]),
+            model: Some("test".into()),
+        })
+        .unwrap();
+    let id = config.providers[0].id.clone();
+    config.set_default(&id, "test").unwrap();
+    szu_ai::store::save(service.credentials.as_ref(), &config).unwrap();
+}
+#[test]
+fn parses_verified_form_without_exposing_hidden_fields_or_executing_script() {
+    let url = "https://www.uooc.net.cn/exam/99".parse().unwrap();
+    let p = protocol::parse(HTML, &url, "99").unwrap();
+    assert!(p.action.is_some());
+    let public = serde_json::to_string(&p.questions).unwrap();
+    assert!(!public.contains("private-form-token"));
+    assert!(!public.contains("nonce"));
+    let values = Answers::from([("q1".into(), vec!["a".into()])]);
+    let fields = p.answer_fields(&values).unwrap();
+    assert!(fields.contains(&("answers[1]".into(), "a".into())));
+    assert!(fields.contains(&("nonce".into(), "private-form-token".into())));
+    for altered in [
+        HTML.replace("/exam/commit", "https://evil.test/commit"),
+        HTML.replace("/exam/commit", "/exam/delete"),
+        HTML.replace("method=\"post\"", "method=\"get\""),
+        HTML.replace("<form ", "<form onsubmit=\"ajax()\" "),
+        HTML.replace("value=\"99\"", "value=\"98\""),
+    ] {
+        assert!(protocol::parse(&altered, &url, "99")
+            .unwrap()
+            .action
+            .is_none());
+    }
+    assert!(validate_answers(
+        &p.questions,
+        &Answers::from([("q1".into(), vec!["c".into()])]),
+        true
+    )
+    .is_err());
+    assert!(validate_answers(
+        &p.questions,
+        &Answers::from([("q1".into(), vec!["a".into(), "b".into()])]),
+        true
+    )
+    .is_err());
+}
+#[tokio::test]
+async fn approval_flow_is_atomic_and_never_leaks_credentials_to_ai() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let passed = Arc::new(AtomicBool::new(false));
+    let marked = passed.clone();
+    let submits = Arc::new(AtomicUsize::new(0));
+    let posted = submits.clone();
+    let server = Server::bytes(move |request| {
+        if request.path.ends_with("/chat/completions") {
+            assert!(!request.headers.contains_key("cookie"));
+            assert_eq!(request.headers["authorization"], "Bearer test-ai-key");
+            assert!(!request.body.contains("private-form-token"));
+            return json_response(completion("a"));
+        }
+        if request.path.starts_with("/home/course/progress?") {
+            return json_response(ok(
+                json!({"video_progress_value":100,"test":20,"test_progress_value":if marked.load(Ordering::SeqCst){100}else{0}}),
+            ));
+        }
+        if request.path.starts_with("/home/task/testList?") {
+            return json_response(ok(
+                json!({"data":[{"res_id":21,"chapter_id":10,"section_id":11}],"page":{"pages":1}}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getUnitLearn?") {
+            return json_response(ok(
+                json!([{"id":21,"type":80,"task_id":99,"title":"测验","finished":if marked.load(Ordering::SeqCst){1}else{0}}]),
+            ));
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return (404, b"".to_vec(), String::new());
+        }
+        if request.path == "/exam/99" {
+            return (
+                200,
+                HTML.as_bytes().to_vec(),
+                "Content-Type: text/html\r\n".into(),
+            );
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return json_response(ok(json!([])));
+        }
+        if request.path.starts_with("/exam/view") {
+            return json_response(ok(json!({})));
+        }
+        if request.path == "/exam/commit" {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.fields()["nonce"], "private-form-token");
+            assert_eq!(request.fields()["answers[1]"], "a");
+            posted.fetch_add(1, Ordering::SeqCst);
+            marked.store(true, Ordering::SeqCst);
+            return json_response(json!({"code":1,"msg":"测验通过"}));
+        }
+        panic!("unexpected route {}", request.path)
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    set_ai(&service, &server.base, "test-ai-key");
+    service.ai_prefs.lock().unwrap().default_mode = Mode::Approval;
+    service.start(vec!["42".into()]).unwrap();
+    wait_finished(&service).await;
+    let q = service.snapshot().quizzes["7/42"].clone();
+    assert_eq!(q.stage, Stage::AwaitingApproval);
+    assert_eq!(q.answers["q1"], ["a"]);
+    assert_eq!(submits.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        service.snapshot().tasks[0].status,
+        TaskStatus::AwaitingDecision
+    );
+    assert!(service
+        .quiz_edit("42".into(), q.revision - 1, q.answers.clone())
+        .is_err());
+    service
+        .quiz_edit("42".into(), q.revision, q.answers)
+        .unwrap();
+    let q = service.snapshot().quizzes["7/42"].clone();
+    service
+        .quiz_action("42".into(), q.revision, Action::Submit)
+        .await
+        .unwrap();
+    assert!(service
+        .quiz_action("42".into(), q.revision, Action::Submit)
+        .await
+        .is_err());
+    wait_finished(&service).await;
+    assert!(passed.load(Ordering::SeqCst));
+    assert_eq!(submits.load(Ordering::SeqCst), 1);
+    assert_eq!(service.snapshot().tasks[0].status, TaskStatus::Completed);
+    let saved = serde_json::to_string(&service.state_db.load().unwrap().unwrap()).unwrap();
+    assert!(!saved.contains("test-ai-key"));
+    assert!(!saved.contains("private-form-token"));
+    service.change(|s| s.user.as_mut().unwrap().id = "8".into());
+    assert!(service.snapshot().quizzes.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[tokio::test]
+async fn supervised_dry_run_never_calls_ai_or_submits_without_user_choice() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let calls = Arc::new(Mutex::new(vec![]));
+    let observed = calls.clone();
+    let server = Server::bytes(move |request| {
+        assert_eq!(request.method, "GET");
+        observed.lock().unwrap().push(request.path.clone());
+        if request.path.starts_with("/home/course/progress?") {
+            return json_response(ok(json!({"video_progress_value":100,"test":20})));
+        }
+        if request.path.starts_with("/home/task/testList?") {
+            return json_response(ok(
+                json!({"data":[{"res_id":21,"chapter_id":10,"section_id":11}],"page":{"pages":1}}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getUnitLearn?") {
+            return json_response(ok(
+                json!([{"id":21,"type":80,"task_id":99,"title":"测验","finished":0}]),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return (404, b"".to_vec(), String::new());
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return (404, b"".to_vec(), String::new());
+        }
+        assert_eq!(request.path, "/exam/99");
+        (200, HTML.as_bytes().to_vec(), String::new())
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    service.quiz_policy("42".into(), Mode::Supervised).unwrap();
+    service.change(|s| s.settings.dry_run = true);
+    service.start(vec!["42".into()]).unwrap();
+    wait_finished(&service).await;
+    let q = service.snapshot().quizzes["7/42"].clone();
+    assert_eq!(q.stage, Stage::AwaitingChoice);
+    assert!(q.answers.is_empty());
+    service
+        .quiz_edit(
+            "42".into(),
+            q.revision,
+            Answers::from([("q1".into(), vec!["a".into()])]),
+        )
+        .unwrap();
+    let q = service.snapshot().quizzes["7/42"].clone();
+    assert!(service
+        .quiz_action("42".into(), q.revision, Action::Submit)
+        .await
+        .is_err());
+    assert!(calls.lock().unwrap().iter().all(|p| !p.contains("commit")));
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn cached_question_images_restore_and_corruption_invalidates_approval() {
+    let root = root();
+    let image = "data:image/png;base64,aGVsbG8=".to_owned();
+    let mut q = protocol::parse(
+        HTML,
+        &"https://www.uooc.net.cn/exam/99".parse().unwrap(),
+        "99",
+    )
+    .unwrap()
+    .questions
+    .remove(0);
+    q.images = vec![image.clone()];
+    let states = BTreeMap::from([(
+        "7/42".into(),
+        QuizState {
+            account_id: "7".into(),
+            cid: "42".into(),
+            signature: "approved".into(),
+            stage: Stage::AwaitingApproval,
+            questions: vec![q],
+            ..Default::default()
+        },
+    )]);
+    let saved = super::saved(&states, &root).unwrap();
+    let reference = saved["7/42"].questions[0].images[0].clone();
+    assert!(reference.starts_with("cached:"));
+    assert!(!serde_json::to_string(&saved).unwrap().contains("base64"));
+    let mut restored = saved.clone();
+    restore_media(&mut restored, &root);
+    assert_eq!(restored["7/42"].questions[0].images, [image]);
+    let file = root.join("quiz-media").join(format!(
+        "{}.json",
+        reference.strip_prefix("cached:").unwrap()
+    ));
+    std::fs::write(&file, "\"data:image/png;base64,bad\"").unwrap();
+    let mut broken = saved;
+    restore_media(&mut broken, &root);
+    // 图片缓存损坏不应把已确认的测验状态打回未作答，只提示图片需要重新加载。
+    assert_eq!(broken["7/42"].stage, Stage::AwaitingApproval);
+    assert_eq!(broken["7/42"].signature, "approved");
+    assert!(broken["7/42"].message.contains("图片缓存"));
+    // 用空占位代替删除，保持后续图片与 Markdown 引用顺序一致。
+    assert_eq!(broken["7/42"].questions[0].images, [String::new()]);
+    assert!(!file.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn submission_acknowledgement_is_not_a_pass_result() {
+    assert_eq!(
+        protocol::verdict(br#"{"code":1,"data":{"finished":1}}"#),
+        None
+    );
+    assert_eq!(
+        protocol::verdict(
+            "<div class='queContainer'><div class='layui-layer-content'>测验通过</div></div>"
+                .as_bytes()
+        ),
+        None
+    );
+    assert_eq!(
+        protocol::verdict("<div class='layui-layer-content'>请重新提交测验</div>".as_bytes()),
+        Some(false)
+    );
+    assert_eq!(
+        protocol::verdict("{\"code\":1,\"msg\":\"测验通过\"}".as_bytes()),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn yolo_gate_resumes_video_only_after_confirmed_quiz_completion() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = events.clone();
+    let video_one = Arc::new(AtomicBool::new(false));
+    let first = video_one.clone();
+    let quiz_pass = Arc::new(AtomicBool::new(false));
+    let passed = quiz_pass.clone();
+    let video_two = Arc::new(AtomicBool::new(false));
+    let second = video_two.clone();
+    let server = Server::bytes(move |request| {
+        if request.path.ends_with("/chat/completions") {
+            return json_response(completion("a"));
+        }
+        if request.path.starts_with("/home/course/progress?") {
+            return json_response(ok(
+                json!({"video_progress_value":if second.load(Ordering::SeqCst){100}else{0},"test":20}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getCatalogList?") {
+            return json_response(ok(json!([{"id":10,"children":[{"id":11},{"id":12}]}])));
+        }
+        if request.path.starts_with("/home/task/testList?") {
+            return json_response(ok(
+                json!({"data":[{"res_id":21,"chapter_id":10,"section_id":11}],"page":{"pages":1}}),
+            ));
+        }
+        if request.path.starts_with("/home/learn/getUnitLearn?") {
+            if request.fields()["section_id"] == "12" {
+                if !passed.load(Ordering::SeqCst) {
+                    return json_response(json!({"code":600}));
+                }
+                return json_response(ok(
+                    json!([{"id":22,"type":10,"title":"视频二","finished":i32::from(second.load(Ordering::SeqCst)),"video_url":{"main":{"source":"https://example.org/v2.mp4"}}}]),
+                ));
+            }
+            return json_response(ok(json!([
+                {"id":20,"type":10,"title":"视频一","finished":i32::from(first.load(Ordering::SeqCst)),"video_url":{"main":{"source":"https://example.org/v1.mp4"}}},
+                {"id":21,"type":80,"task_id":99,"title":"测验","finished":i32::from(passed.load(Ordering::SeqCst))}
+            ])));
+        }
+        if request.path == "/home/learn/markVideoLearn" {
+            let rid = request.fields()["resource_id"].clone();
+            if rid == "20" {
+                first.store(true, Ordering::SeqCst);
+            } else {
+                assert!(passed.load(Ordering::SeqCst));
+                second.store(true, Ordering::SeqCst);
+            }
+            recorded.lock().unwrap().push(format!("video-{rid}"));
+            return json_response(ok(json!({"finished":1})));
+        }
+        if request.path.starts_with("/exam/getTaskPaper") {
+            return (404, b"".to_vec(), String::new());
+        }
+        if request.path == "/exam/99" {
+            return (200, HTML.as_bytes().to_vec(), String::new());
+        }
+        if request.path.starts_with("/home/learn/getCatalogList") {
+            return json_response(ok(json!([])));
+        }
+        if request.path.starts_with("/exam/view") {
+            return json_response(ok(json!({})));
+        }
+        if request.path == "/exam/commit" {
+            assert!(first.load(Ordering::SeqCst));
+            recorded.lock().unwrap().push("quiz".into());
+            passed.store(true, Ordering::SeqCst);
+            return json_response(json!({"code":1,"msg":"测验通过"}));
+        }
+        panic!("unexpected route {}", request.path)
+    });
+    *service.client.write().unwrap() = Arc::new(
+        Client::with_base(crate::uooc::session::load(None).unwrap(), &server.base).unwrap(),
+    );
+    {
+        set_ai(&service, &server.base, "test-key");
+        service.ai_prefs.lock().unwrap().default_mode = Mode::Yolo;
+    }
+    for rid in ["20", "22"] {
+        service
+            .durations
+            .get_or_probe("42", rid, &CancellationToken::new(), || async { Ok(5.0) })
+            .await
+            .unwrap();
+    }
+    service.start(vec!["42".into()]).unwrap();
+    wait_finished(&service).await;
+    assert_eq!(*events.lock().unwrap(), ["video-20", "quiz", "video-22"]);
+    assert_eq!(service.snapshot().tasks[0].status, TaskStatus::Completed);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn ai_injects_labeled_question_images_and_degrades_when_unsupported() {
+    let root = root();
+    let service = service_test(root.clone());
+    ready(&service);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let n = calls.clone();
+    let recorded = bodies.clone();
+    let server = Server::bytes(move |request| {
+        if !request.path.ends_with("/chat/completions") {
+            return (404, b"".to_vec(), String::new());
+        }
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let content = body["messages"][1]["content"].clone();
+        recorded.lock().unwrap().push(content.to_string());
+        if content.to_string().contains("image_url") {
+            assert_eq!(n.fetch_add(1, Ordering::SeqCst), 0);
+            return (
+                400,
+                serde_json::to_vec(&json!({
+                    "error": {
+                        "message": "this model does not support image input",
+                        "type": "invalid_request_error"
+                    }
+                }))
+                .unwrap(),
+                "Content-Type: application/json\r\n".into(),
+            );
+        }
+        (
+            200,
+            serde_json::to_vec(&completion("a")).unwrap(),
+            "Content-Type: application/json\r\n".into(),
+        )
+    });
+    {
+        set_ai(&service, &server.base, "main-key");
+        service.ai_prefs.lock().unwrap().web_search = false;
+    }
+    let question = Question {
+        id: "q1".into(),
+        text: "如图 ![曲线图](https://www.uooc.net.cn/a.png) 求面积".into(),
+        kind: Kind::Single,
+        options: vec![
+            OptionItem {
+                id: "A".into(),
+                text: "![选项图](https://www.uooc.net.cn/b.png)".into(),
+            },
+            OptionItem {
+                id: "B".into(),
+                text: "2".into(),
+            },
+        ],
+        blanks: 0,
+        images: vec![
+            "data:image/png;base64,AAAA".into(),
+            "data:image/png;base64,BBBB".into(),
+        ],
+    };
+
+    let (answers, reviews, _sessions, error) = ai::generate(
+        &service,
+        &[question],
+        &std::collections::BTreeMap::new(),
+        &CancellationToken::new(),
+        None,
+    )
+    .await;
+
+    assert!(error.is_none());
+    assert_eq!(answers["q1"], ["A"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].contains("[题目 q1 题干图片 1/1]"));
+    assert!(bodies[0].contains("[题目 q1 选项 A 图片 1/1]"));
+    assert!(bodies[0].contains("data:image/png;base64,AAAA"));
+    // 降级重试不再包含任何图片或 Markdown 图片语法。
+    assert!(!bodies[1].contains("image_url"));
+    assert!(!bodies[1].contains("data:image"));
+    assert!(!bodies[1].contains("![曲线图]"));
+    assert!(bodies[1].contains("曲线图"));
+    assert!(bodies[1].contains("求面积"));
+    assert!(reviews
+        .iter()
+        .any(|review| review.message.contains("不支持图片输入")));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn bank_upsert_keeps_confirmed_answers_and_uploaded_flag() {
+    use super::qa::{LocalBankAnswer, LocalBankQuestion, QaUploadOption};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = super::db::QaDatabase::open(&dir.path().join("bank.db"))
+        .await
+        .unwrap();
+
+    let mut question = LocalBankQuestion {
+        cid: "c".into(),
+        course_name: Some("课程".into()),
+        tid: "t".into(),
+        task_name: Some("测验".into()),
+        question_id: "q1".into(),
+        question_type: "single".into(),
+        stem: Some("题干".into()),
+        options: Some(vec![
+            QaUploadOption {
+                id: "A".into(),
+                text: "甲".into(),
+            },
+            QaUploadOption {
+                id: "B".into(),
+                text: "乙".into(),
+            },
+        ]),
+        blanks: 0,
+        answers: vec![LocalBankAnswer {
+            id: None,
+            values: vec![json!("A")],
+            is_correct: true,
+            source: "local".into(),
+            confidence: 1.0,
+        }],
+        correct_answers: vec!["A".into()],
+        images: Vec::new(),
+        uploaded: true,
+        updated_at_ms: 1,
+    };
+    db.upsert_bank_question(&question, Some("c"), Some("t"))
+        .await
+        .unwrap();
+
+    // 重建题库时，新解析往往拿不到答案，也没有 uploaded 标记。
+    question.answers.clear();
+    question.correct_answers.clear();
+    question.uploaded = false;
+    question.updated_at_ms = 2;
+    db.upsert_bank_question(&question, Some("c"), Some("t"))
+        .await
+        .unwrap();
+
+    let stored = db
+        .load_all_bank_questions()
+        .await
+        .unwrap()
+        .into_values()
+        .next()
+        .unwrap();
+    assert_eq!(stored.correct_answers, vec!["A".to_string()]);
+    assert!(stored.uploaded);
+    assert!(!stored.answers.is_empty());
+}

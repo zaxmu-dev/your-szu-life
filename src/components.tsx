@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { NavigateOptions } from "@tanstack/react-router";
 import type { IconType } from "react-icons";
 import { LuRefreshCw } from "react-icons/lu";
@@ -30,12 +30,15 @@ export function ModuleHeader({
   title,
   description,
   backLabel = "返回上一页",
+  onBack,
   actions,
   eyebrow,
 }: {
   title: string;
   description?: string;
   backLabel?: string;
+  /** 覆盖逻辑栈返回，用于把子状态收回页内（如 OJ 答题页回测验列表）。 */
+  onBack?: () => void;
   actions?: ReactNode;
   eyebrow?: string;
 }) {
@@ -45,6 +48,7 @@ export function ModuleHeader({
       description={description}
       eyebrow={eyebrow}
       backLabel={backLabel}
+      onBack={onBack}
       actions={actions}
     />
   );
@@ -217,5 +221,32 @@ export function FeatureGrid({
         </button>
       ))}
     </div>
+  );
+}
+
+/**
+ * 带组名的功能入口区块。
+ *
+ * 学习页按使用频率把入口分成「日常」「周期」两组。组名用次级标签而不是页面级
+ * 标题，避免与顶栏抢层级；组与组之间的分隔由调用方插 material 的 `Divider`。
+ * `<section>` 带上可访问名后是隐式的 `region` 角色，测试可按组断言入口归属。
+ */
+export function FeatureGroup({
+  label,
+  features,
+  onPlaceholder,
+}: {
+  label: string;
+  features: readonly Feature[];
+  onPlaceholder?: (label: string) => void;
+}) {
+  const labelId = useId();
+  return (
+    <section className="feature-group" aria-labelledby={labelId}>
+      <h2 id={labelId} className="feature-group-label">
+        {label}
+      </h2>
+      <FeatureGrid features={features} onPlaceholder={onPlaceholder} />
+    </section>
   );
 }

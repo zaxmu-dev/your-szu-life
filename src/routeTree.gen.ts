@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LifeRouteRouteImport } from './routes/life/route'
+import { Route as PairLoginRouteImport } from './routes/pair-login'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as StudyRouteRouteImport } from './routes/study/route'
 import { Route as LifeIndexRouteImport } from './routes/life/index'
@@ -18,9 +19,14 @@ import { Route as LifeCampusNetworkRouteImport } from './routes/life/campus-netw
 import { Route as LifeCampusPaymentsRouteRouteImport } from './routes/life/campus-payments/route'
 import { Route as StudyIndexRouteImport } from './routes/study/index'
 import { Route as StudyAcademicRouteImport } from './routes/study/academic'
-import { Route as StudyClassTimetableRouteImport } from './routes/study/class-timetable'
 import { Route as StudyEnrollmentRouteImport } from './routes/study/enrollment'
+import { Route as StudyEvaluationRouteImport } from './routes/study/evaluation'
+import { Route as StudyGradesRouteImport } from './routes/study/grades'
+import { Route as StudyLmsRouteImport } from './routes/study/lms'
 import { Route as StudyOjRouteImport } from './routes/study/oj'
+import { Route as StudyPatrolRouteImport } from './routes/study/patrol'
+import { Route as StudySigninRouteImport } from './routes/study/signin'
+import { Route as StudyTimetableRouteImport } from './routes/study/timetable'
 import { Route as StudyUoocRouteImport } from './routes/study/uooc'
 import { Route as LifeCampusPaymentsIndexRouteImport } from './routes/life/campus-payments/index'
 import { Route as LifeCampusPaymentsCardRouteImport } from './routes/life/campus-payments/card'
@@ -33,6 +39,9 @@ import { Route as StudyEnrollmentSelectedRouteImport } from './routes/study/enro
 import { Route as StudyEnrollmentSettingsRouteImport } from './routes/study/enrollment.settings'
 import { Route as StudyEnrollmentTasksRouteImport } from './routes/study/enrollment.tasks'
 import { Route as StudyEnrollmentTimetableRouteImport } from './routes/study/enrollment.timetable'
+import { Route as StudyPatrolCourseRouteImport } from './routes/study/patrol_.course'
+import { Route as StudyPatrolDownloadsRouteImport } from './routes/study/patrol_.downloads'
+import { Route as StudyPatrolWatchRouteImport } from './routes/study/patrol_.watch'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -42,6 +51,11 @@ const IndexRoute = IndexRouteImport.update({
 const LifeRouteRoute = LifeRouteRouteImport.update({
   id: '/life',
   path: '/life',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PairLoginRoute = PairLoginRouteImport.update({
+  id: '/pair-login',
+  path: '/pair-login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -79,19 +93,44 @@ const StudyAcademicRoute = StudyAcademicRouteImport.update({
   path: '/academic',
   getParentRoute: () => StudyRouteRoute,
 } as any)
-const StudyClassTimetableRoute = StudyClassTimetableRouteImport.update({
-  id: '/class-timetable',
-  path: '/class-timetable',
-  getParentRoute: () => StudyRouteRoute,
-} as any)
 const StudyEnrollmentRoute = StudyEnrollmentRouteImport.update({
   id: '/enrollment',
   path: '/enrollment',
   getParentRoute: () => StudyRouteRoute,
 } as any)
+const StudyEvaluationRoute = StudyEvaluationRouteImport.update({
+  id: '/evaluation',
+  path: '/evaluation',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudyGradesRoute = StudyGradesRouteImport.update({
+  id: '/grades',
+  path: '/grades',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudyLmsRoute = StudyLmsRouteImport.update({
+  id: '/lms',
+  path: '/lms',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
 const StudyOjRoute = StudyOjRouteImport.update({
   id: '/oj',
   path: '/oj',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudyPatrolRoute = StudyPatrolRouteImport.update({
+  id: '/patrol',
+  path: '/patrol',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudySigninRoute = StudySigninRouteImport.update({
+  id: '/signin',
+  path: '/signin',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudyTimetableRoute = StudyTimetableRouteImport.update({
+  id: '/timetable',
+  path: '/timetable',
   getParentRoute: () => StudyRouteRoute,
 } as any)
 const StudyUoocRoute = StudyUoocRouteImport.update({
@@ -158,18 +197,39 @@ const StudyEnrollmentTimetableRoute =
     path: '/timetable',
     getParentRoute: () => StudyEnrollmentRoute,
   } as any)
+const StudyPatrolCourseRoute = StudyPatrolCourseRouteImport.update({
+  id: '/patrol_/course',
+  path: '/patrol/course',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudyPatrolDownloadsRoute = StudyPatrolDownloadsRouteImport.update({
+  id: '/patrol_/downloads',
+  path: '/patrol/downloads',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
+const StudyPatrolWatchRoute = StudyPatrolWatchRouteImport.update({
+  id: '/patrol_/watch',
+  path: '/patrol/watch',
+  getParentRoute: () => StudyRouteRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/life': typeof LifeRouteRouteWithChildren
   '/study': typeof StudyRouteRouteWithChildren
+  '/pair-login': typeof PairLoginRoute
   '/settings': typeof SettingsRoute
   '/life/campus-payments': typeof LifeCampusPaymentsRouteRouteWithChildren
   '/life/campus-network': typeof LifeCampusNetworkRoute
   '/study/academic': typeof StudyAcademicRoute
-  '/study/class-timetable': typeof StudyClassTimetableRoute
   '/study/enrollment': typeof StudyEnrollmentRouteWithChildren
+  '/study/evaluation': typeof StudyEvaluationRoute
+  '/study/grades': typeof StudyGradesRoute
+  '/study/lms': typeof StudyLmsRoute
   '/study/oj': typeof StudyOjRoute
+  '/study/patrol': typeof StudyPatrolRoute
+  '/study/signin': typeof StudySigninRoute
+  '/study/timetable': typeof StudyTimetableRoute
   '/study/uooc': typeof StudyUoocRoute
   '/life/': typeof LifeIndexRoute
   '/study/': typeof StudyIndexRoute
@@ -182,16 +242,25 @@ export interface FileRoutesByFullPath {
   '/study/enrollment/settings': typeof StudyEnrollmentSettingsRoute
   '/study/enrollment/tasks': typeof StudyEnrollmentTasksRoute
   '/study/enrollment/timetable': typeof StudyEnrollmentTimetableRoute
+  '/study/patrol/course': typeof StudyPatrolCourseRoute
+  '/study/patrol/downloads': typeof StudyPatrolDownloadsRoute
+  '/study/patrol/watch': typeof StudyPatrolWatchRoute
   '/life/campus-payments/': typeof LifeCampusPaymentsIndexRoute
   '/study/enrollment/': typeof StudyEnrollmentIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/pair-login': typeof PairLoginRoute
   '/settings': typeof SettingsRoute
   '/life/campus-network': typeof LifeCampusNetworkRoute
   '/study/academic': typeof StudyAcademicRoute
-  '/study/class-timetable': typeof StudyClassTimetableRoute
+  '/study/evaluation': typeof StudyEvaluationRoute
+  '/study/grades': typeof StudyGradesRoute
+  '/study/lms': typeof StudyLmsRoute
   '/study/oj': typeof StudyOjRoute
+  '/study/patrol': typeof StudyPatrolRoute
+  '/study/signin': typeof StudySigninRoute
+  '/study/timetable': typeof StudyTimetableRoute
   '/study/uooc': typeof StudyUoocRoute
   '/life': typeof LifeIndexRoute
   '/study': typeof StudyIndexRoute
@@ -204,6 +273,9 @@ export interface FileRoutesByTo {
   '/study/enrollment/settings': typeof StudyEnrollmentSettingsRoute
   '/study/enrollment/tasks': typeof StudyEnrollmentTasksRoute
   '/study/enrollment/timetable': typeof StudyEnrollmentTimetableRoute
+  '/study/patrol/course': typeof StudyPatrolCourseRoute
+  '/study/patrol/downloads': typeof StudyPatrolDownloadsRoute
+  '/study/patrol/watch': typeof StudyPatrolWatchRoute
   '/life/campus-payments': typeof LifeCampusPaymentsIndexRoute
   '/study/enrollment': typeof StudyEnrollmentIndexRoute
 }
@@ -212,13 +284,19 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/life': typeof LifeRouteRouteWithChildren
   '/study': typeof StudyRouteRouteWithChildren
+  '/pair-login': typeof PairLoginRoute
   '/settings': typeof SettingsRoute
   '/life/campus-payments': typeof LifeCampusPaymentsRouteRouteWithChildren
   '/life/campus-network': typeof LifeCampusNetworkRoute
   '/study/academic': typeof StudyAcademicRoute
-  '/study/class-timetable': typeof StudyClassTimetableRoute
   '/study/enrollment': typeof StudyEnrollmentRouteWithChildren
+  '/study/evaluation': typeof StudyEvaluationRoute
+  '/study/grades': typeof StudyGradesRoute
+  '/study/lms': typeof StudyLmsRoute
   '/study/oj': typeof StudyOjRoute
+  '/study/patrol': typeof StudyPatrolRoute
+  '/study/signin': typeof StudySigninRoute
+  '/study/timetable': typeof StudyTimetableRoute
   '/study/uooc': typeof StudyUoocRoute
   '/life/': typeof LifeIndexRoute
   '/study/': typeof StudyIndexRoute
@@ -231,6 +309,9 @@ export interface FileRoutesById {
   '/study/enrollment/settings': typeof StudyEnrollmentSettingsRoute
   '/study/enrollment/tasks': typeof StudyEnrollmentTasksRoute
   '/study/enrollment/timetable': typeof StudyEnrollmentTimetableRoute
+  '/study/patrol_/course': typeof StudyPatrolCourseRoute
+  '/study/patrol_/downloads': typeof StudyPatrolDownloadsRoute
+  '/study/patrol_/watch': typeof StudyPatrolWatchRoute
   '/life/campus-payments/': typeof LifeCampusPaymentsIndexRoute
   '/study/enrollment/': typeof StudyEnrollmentIndexRoute
 }
@@ -240,13 +321,19 @@ export interface FileRouteTypes {
     | '/'
     | '/life'
     | '/study'
+    | '/pair-login'
     | '/settings'
     | '/life/campus-payments'
     | '/life/campus-network'
     | '/study/academic'
-    | '/study/class-timetable'
     | '/study/enrollment'
+    | '/study/evaluation'
+    | '/study/grades'
+    | '/study/lms'
     | '/study/oj'
+    | '/study/patrol'
+    | '/study/signin'
+    | '/study/timetable'
     | '/study/uooc'
     | '/life/'
     | '/study/'
@@ -259,16 +346,25 @@ export interface FileRouteTypes {
     | '/study/enrollment/settings'
     | '/study/enrollment/tasks'
     | '/study/enrollment/timetable'
+    | '/study/patrol/course'
+    | '/study/patrol/downloads'
+    | '/study/patrol/watch'
     | '/life/campus-payments/'
     | '/study/enrollment/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/pair-login'
     | '/settings'
     | '/life/campus-network'
     | '/study/academic'
-    | '/study/class-timetable'
+    | '/study/evaluation'
+    | '/study/grades'
+    | '/study/lms'
     | '/study/oj'
+    | '/study/patrol'
+    | '/study/signin'
+    | '/study/timetable'
     | '/study/uooc'
     | '/life'
     | '/study'
@@ -281,6 +377,9 @@ export interface FileRouteTypes {
     | '/study/enrollment/settings'
     | '/study/enrollment/tasks'
     | '/study/enrollment/timetable'
+    | '/study/patrol/course'
+    | '/study/patrol/downloads'
+    | '/study/patrol/watch'
     | '/life/campus-payments'
     | '/study/enrollment'
   id:
@@ -288,13 +387,19 @@ export interface FileRouteTypes {
     | '/'
     | '/life'
     | '/study'
+    | '/pair-login'
     | '/settings'
     | '/life/campus-payments'
     | '/life/campus-network'
     | '/study/academic'
-    | '/study/class-timetable'
     | '/study/enrollment'
+    | '/study/evaluation'
+    | '/study/grades'
+    | '/study/lms'
     | '/study/oj'
+    | '/study/patrol'
+    | '/study/signin'
+    | '/study/timetable'
     | '/study/uooc'
     | '/life/'
     | '/study/'
@@ -307,6 +412,9 @@ export interface FileRouteTypes {
     | '/study/enrollment/settings'
     | '/study/enrollment/tasks'
     | '/study/enrollment/timetable'
+    | '/study/patrol_/course'
+    | '/study/patrol_/downloads'
+    | '/study/patrol_/watch'
     | '/life/campus-payments/'
     | '/study/enrollment/'
   fileRoutesById: FileRoutesById
@@ -315,6 +423,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LifeRouteRoute: typeof LifeRouteRouteWithChildren
   StudyRouteRoute: typeof StudyRouteRouteWithChildren
+  PairLoginRoute: typeof PairLoginRoute
   SettingsRoute: typeof SettingsRoute
 }
 
@@ -332,6 +441,13 @@ declare module '@tanstack/react-router' {
       path: '/life'
       fullPath: '/life'
       preLoaderRoute: typeof LifeRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pair-login': {
+      id: '/pair-login'
+      path: '/pair-login'
+      fullPath: '/pair-login'
+      preLoaderRoute: typeof PairLoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -383,13 +499,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudyAcademicRouteImport
       parentRoute: typeof StudyRouteRoute
     }
-    '/study/class-timetable': {
-      id: '/study/class-timetable'
-      path: '/class-timetable'
-      fullPath: '/study/class-timetable'
-      preLoaderRoute: typeof StudyClassTimetableRouteImport
-      parentRoute: typeof StudyRouteRoute
-    }
     '/study/enrollment': {
       id: '/study/enrollment'
       path: '/enrollment'
@@ -397,11 +506,53 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudyEnrollmentRouteImport
       parentRoute: typeof StudyRouteRoute
     }
+    '/study/evaluation': {
+      id: '/study/evaluation'
+      path: '/evaluation'
+      fullPath: '/study/evaluation'
+      preLoaderRoute: typeof StudyEvaluationRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/grades': {
+      id: '/study/grades'
+      path: '/grades'
+      fullPath: '/study/grades'
+      preLoaderRoute: typeof StudyGradesRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/lms': {
+      id: '/study/lms'
+      path: '/lms'
+      fullPath: '/study/lms'
+      preLoaderRoute: typeof StudyLmsRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
     '/study/oj': {
       id: '/study/oj'
       path: '/oj'
       fullPath: '/study/oj'
       preLoaderRoute: typeof StudyOjRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/patrol': {
+      id: '/study/patrol'
+      path: '/patrol'
+      fullPath: '/study/patrol'
+      preLoaderRoute: typeof StudyPatrolRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/signin': {
+      id: '/study/signin'
+      path: '/signin'
+      fullPath: '/study/signin'
+      preLoaderRoute: typeof StudySigninRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/timetable': {
+      id: '/study/timetable'
+      path: '/timetable'
+      fullPath: '/study/timetable'
+      preLoaderRoute: typeof StudyTimetableRouteImport
       parentRoute: typeof StudyRouteRoute
     }
     '/study/uooc': {
@@ -488,6 +639,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudyEnrollmentTimetableRouteImport
       parentRoute: typeof StudyEnrollmentRoute
     }
+    '/study/patrol_/course': {
+      id: '/study/patrol_/course'
+      path: '/patrol/course'
+      fullPath: '/study/patrol/course'
+      preLoaderRoute: typeof StudyPatrolCourseRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/patrol_/downloads': {
+      id: '/study/patrol_/downloads'
+      path: '/patrol/downloads'
+      fullPath: '/study/patrol/downloads'
+      preLoaderRoute: typeof StudyPatrolDownloadsRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
+    '/study/patrol_/watch': {
+      id: '/study/patrol_/watch'
+      path: '/patrol/watch'
+      fullPath: '/study/patrol/watch'
+      preLoaderRoute: typeof StudyPatrolWatchRouteImport
+      parentRoute: typeof StudyRouteRoute
+    }
   }
 }
 
@@ -553,20 +725,36 @@ const StudyEnrollmentRouteWithChildren = StudyEnrollmentRoute._addFileChildren(
 
 interface StudyRouteRouteChildren {
   StudyAcademicRoute: typeof StudyAcademicRoute
-  StudyClassTimetableRoute: typeof StudyClassTimetableRoute
   StudyEnrollmentRoute: typeof StudyEnrollmentRouteWithChildren
+  StudyEvaluationRoute: typeof StudyEvaluationRoute
+  StudyGradesRoute: typeof StudyGradesRoute
+  StudyLmsRoute: typeof StudyLmsRoute
   StudyOjRoute: typeof StudyOjRoute
+  StudyPatrolRoute: typeof StudyPatrolRoute
+  StudySigninRoute: typeof StudySigninRoute
+  StudyTimetableRoute: typeof StudyTimetableRoute
   StudyUoocRoute: typeof StudyUoocRoute
   StudyIndexRoute: typeof StudyIndexRoute
+  StudyPatrolCourseRoute: typeof StudyPatrolCourseRoute
+  StudyPatrolDownloadsRoute: typeof StudyPatrolDownloadsRoute
+  StudyPatrolWatchRoute: typeof StudyPatrolWatchRoute
 }
 
 const StudyRouteRouteChildren: StudyRouteRouteChildren = {
   StudyAcademicRoute: StudyAcademicRoute,
-  StudyClassTimetableRoute: StudyClassTimetableRoute,
   StudyEnrollmentRoute: StudyEnrollmentRouteWithChildren,
+  StudyEvaluationRoute: StudyEvaluationRoute,
+  StudyGradesRoute: StudyGradesRoute,
+  StudyLmsRoute: StudyLmsRoute,
   StudyOjRoute: StudyOjRoute,
+  StudyPatrolRoute: StudyPatrolRoute,
+  StudySigninRoute: StudySigninRoute,
+  StudyTimetableRoute: StudyTimetableRoute,
   StudyUoocRoute: StudyUoocRoute,
   StudyIndexRoute: StudyIndexRoute,
+  StudyPatrolCourseRoute: StudyPatrolCourseRoute,
+  StudyPatrolDownloadsRoute: StudyPatrolDownloadsRoute,
+  StudyPatrolWatchRoute: StudyPatrolWatchRoute,
 }
 
 const StudyRouteRouteWithChildren = StudyRouteRoute._addFileChildren(
@@ -577,6 +765,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LifeRouteRoute: LifeRouteRouteWithChildren,
   StudyRouteRoute: StudyRouteRouteWithChildren,
+  PairLoginRoute: PairLoginRoute,
   SettingsRoute: SettingsRoute,
 }
 export const routeTree = rootRouteImport

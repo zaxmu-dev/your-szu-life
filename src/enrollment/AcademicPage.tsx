@@ -9,7 +9,7 @@ import CourseQueryModal from "./academic/CourseQueryModal";
 import { buildTree, creditSummary, number } from "./academic/tree";
 import { getViewState, saveViewState, migrateViewState } from "./academic/view-state";
 export default function AcademicPage() {
-  const { snapshot: s, run, portal, pending, errors } = useEnrollment();
+  const { snapshot: s, run, recalculateAcademic, pending, errors } = useEnrollment();
   const [calculating, setCalculating] = useState(false);
   const [progress, setProgress] = useState("");
   const viewKey = `${s?.context.student ?? "pending"}:${s?.academic?.summary[0]?.PYFADM ?? "plan"}`;
@@ -43,38 +43,12 @@ export default function AcademicPage() {
     setSelected(undefined);
     saveViewState(viewKey, { selected: undefined });
   };
-  useEffect(() => {
-    if (!calculating) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const deadline = Date.now() + 180000;
-    const poll = async () => {
-      const v = await run<{ datas?: { byscjd?: { rows?: { ZS: number; YWCS: number }[] } } }>({
-        type: "academicProgress",
-      });
-      if (!live) return;
-      const row = v?.datas?.byscjd?.rows?.[0];
-      if (row) {
-        setProgress(`${row.YWCS}/${row.ZS}`);
-        if (Number(row.ZS) > 0 && Number(row.YWCS) >= Number(row.ZS)) {
-          setCalculating(false);
-          void run({ type: "academic", recalculate: false });
-          return;
-        }
-      }
-      if (Date.now() > deadline) {
-        setCalculating(false);
-        setProgress("计算仍未完成，请稍后查询进度");
-        return;
-      }
-      timer = setTimeout(() => void poll(), 2000);
-    };
-    void poll();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [calculating, run]);
+  const startRecalculate = useCallback(async () => {
+    setCalculating(true);
+    setProgress("");
+    await recalculateAcademic((done, total) => setProgress(`${done}/${total}`));
+    setCalculating(false);
+  }, [recalculateAcademic]);
   return (
     <PageShell>
       <ModuleHeader
@@ -82,14 +56,6 @@ export default function AcademicPage() {
         description="展开培养方案，点击任意节点检索课程"
         actions={
           <>
-            <Button
-              size="xs"
-              variant="tonal"
-              disabled={!!pending["portal-academic"]}
-              onClick={() => void portal("academic")}
-            >
-              官方认证
-            </Button>
             <Button
               size="xs"
               variant="tonal"
@@ -103,11 +69,7 @@ export default function AcademicPage() {
               size="xs"
               variant="text"
               disabled={calculating || !!pending.academic}
-              onClick={() =>
-                void run({ type: "academic", recalculate: true }).then(
-                  (v) => v && setCalculating(true),
-                )
-              }
+              onClick={() => void startRecalculate()}
             >
               重新计算
             </Button>
@@ -116,14 +78,7 @@ export default function AcademicPage() {
       />
 
       <div className="mx-auto grid w-full max-w-[1600px] min-w-0 gap-5">
-        <OperationError
-          message={
-            errors.snapshot ||
-            errors.academic ||
-            errors.academicProgress ||
-            errors["portal-academic"]
-          }
-        />
+        <OperationError message={errors.snapshot || errors.academic || errors.academicProgress} />
         {s?.academic && (
           <div className="grid gap-3 sm:grid-cols-3 w-full min-w-0">
             <StatCard
@@ -197,9 +152,8 @@ export default function AcademicPage() {
                 <>
                   <h2 className="text-lg font-semibold">还没有学业完成数据</h2>
                   <p className="max-w-md text-sm text-muted">
-                    完成官方认证后刷新。已有缓存会保留，系统暂时不可用时也能浏览培养方案。
+                    应用会通过统一认证自动访问教务系统。如果统一认证已失效，请重新登录应用后再刷新；已有缓存会保留，系统暂时不可用时也能浏览培养方案。
                   </p>
-                  <Button onClick={() => void portal("academic")}>打开官方认证</Button>
                 </>
               )}
             </div>

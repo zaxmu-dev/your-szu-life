@@ -28,9 +28,122 @@
   --color-warning: var(--mtrl-sys-color-warning);
   --color-danger: var(--mtrl-sys-color-error);
   --color-info: var(--mtrl-sys-color-info);
+  --color-tertiary: var(--mtrl-sys-color-tertiary);
+  /* 分类色板 accent-01…12：由种子色相环均分生成，见 src/theme/scheme.ts。 */
+  --color-accent-1: var(--mtrl-sys-color-accent-01);
+  --color-accent-2: var(--mtrl-sys-color-accent-02);
+  --color-accent-3: var(--mtrl-sys-color-accent-03);
+  --color-accent-4: var(--mtrl-sys-color-accent-04);
+  --color-accent-5: var(--mtrl-sys-color-accent-05);
+  --color-accent-6: var(--mtrl-sys-color-accent-06);
+  --color-accent-7: var(--mtrl-sys-color-accent-07);
+  --color-accent-8: var(--mtrl-sys-color-accent-08);
+  --color-accent-9: var(--mtrl-sys-color-accent-09);
+  --color-accent-10: var(--mtrl-sys-color-accent-10);
+  --color-accent-11: var(--mtrl-sys-color-accent-11);
+  --color-accent-12: var(--mtrl-sys-color-accent-12);
+  /*
+   * 课表等按课程着色的卡片底：同一组 accent 色相降到卡片可读的浓度。
+   * 表达式必须留在普通声明里（与下面的 *-soft 一样），不能塞进自定义属性。
+   */
+  --color-accent-1-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-01) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-2-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-02) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-3-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-03) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-4-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-04) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-5-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-05) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-6-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-06) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-7-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-07) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-8-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-08) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-9-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-09) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-10-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-10) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-11-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-11) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-accent-12-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-12) 18%,
+    var(--mtrl-sys-color-surface)
+  );
   --color-separator: var(--mtrl-sys-color-outline-variant);
   --color-border: var(--mtrl-sys-color-outline-variant);
   --color-focus: var(--mtrl-sys-color-primary);
+  /*
+   * 状态着色底：与 `.md-chip` / `.banner-*` 用的是同一组表达式，页面里需要
+   * 「成功 / 需处理 / 失败」底色时用 bg-*-soft，不要再写 bg-success/10 这类
+   * 带透明度修饰的颜色（同一语义曾出现过十几种深浅）。
+   * 表达式必须留在普通声明里：兼容管线按表达式给旧内核生成回退变量，写进
+   * 自定义属性会让回退失效（自定义属性不会因取值无效而回落到上一条声明）。
+   */
+  --color-success-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-success) 18%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-warning-soft: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-warning) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  --color-danger-soft: var(--mtrl-sys-color-error-container);
+}
+
+/*
+ * 等宽字体：内置 Monaspace Neon（src/monospace.ts 是同一栈的 TS 来源）。
+ * 覆盖 Tailwind 默认的 --font-mono，让 font-mono 工具类与 OJ 编辑器、
+ * 样例输入框、<pre> 全部落到同一个字体上。
+ */
+@theme {
+  --font-mono: "Monaspace Neon", ui-monospace, monospace;
+}
+
+/*
+ * 嵌套圆角：卡片（12px）与对话框（28px）内的块按「外圆角 − 内边距」取值，
+ * 两者算出来都不超过 4px，统一落到 MD3 的 extra-small。工具类是 rounded-inner。
+ */
+@theme inline {
+  --radius-inner: var(--mtrl-sys-shape-corner-extra-small, 4px);
 }
 
 /* Only a mounted native toolbar may replace the page's navigation controls. */
@@ -54,7 +167,17 @@ html[data-szu-native-toolbar="true"] [data-webview-navigation] {
   --surface: var(--mtrl-sys-color-surface);
   --foreground: var(--mtrl-sys-color-on-surface);
   --muted: var(--mtrl-sys-color-on-surface-variant);
-  font-family: Inter, "Noto Sans SC", sans-serif;
+  /*
+   * 全局 UI 字体。MiSans VF 由 src/app.tsx 从 misans 包加载（按 unicode-range 切片，
+   * 浏览器只取用到的切片），后面的 Inter / Noto Sans SC 只作字形缺口兜底。
+   * 等宽场景（OJ 的 Monaco / 样例输入 / pre、font-mono 工具类）不读这条，
+   * 它们的字体栈在 src/monospace.ts 与上面的 --font-mono。
+   */
+  --app-font-family: "MiSans VF", Inter, "Noto Sans SC", sans-serif;
+  /* material 的元素样式在 shadow root 里读这两条，用它们把 MD3 组件一起换成 MiSans。 */
+  --mtrl-ref-typeface-brand: var(--app-font-family);
+  --mtrl-ref-typeface-plain: var(--app-font-family);
+  font-family: var(--app-font-family);
   color: var(--mtrl-sys-color-on-surface);
   background: var(--mtrl-sys-color-surface);
   font-synthesis: none;
@@ -62,6 +185,13 @@ html[data-szu-native-toolbar="true"] [data-webview-navigation] {
 
   /* 窄屏底部导航栏高度：预留 65px（64px 容器 + 1px 顶边框），宽屏或全屏页面退化为 0px */
   --app-nav-bar-height: 65px;
+
+  /*
+   * 初始化向导常驻底栏的高度。默认值只是首帧兜底：向导挂载后由
+   * OnboardingWizard 用 ResizeObserver 把实测高度写回 body，按钮换行变高时
+   * Snackbar 的抬升量跟着走，不再写死一个像素值。
+   */
+  --onboarding-actions-height: 89px;
 }
 
 @media (min-width: 900px) {
@@ -72,6 +202,11 @@ html[data-szu-native-toolbar="true"] [data-webview-navigation] {
 
 :root:has(.page-surface[data-fullscreen]),
 :root:has([data-fullscreen]) {
+  --app-nav-bar-height: 0px;
+}
+
+/* 桌面 pin/feature 子窗口不渲染全局导航，底部留白与导航栏高度一并归零 */
+:root:has(.app-frame[data-child-window]) {
   --app-nav-bar-height: 0px;
 }
 
@@ -91,10 +226,15 @@ svg {
   box-sizing: border-box;
 }
 
+html {
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  overflow-x: clip;
   background: var(--mtrl-sys-color-surface);
   color: var(--mtrl-sys-color-on-surface);
 }
@@ -105,7 +245,6 @@ input {
 }
 
 .auth-card,
-.profile-card,
 .status-card {
   width: min(480px, 100%);
   box-shadow: 0 20px 70px color-mix(in srgb, var(--mtrl-sys-color-shadow) 8%, transparent);
@@ -154,14 +293,6 @@ input {
   font-size: 14px;
 }
 
-.profile-card {
-  padding: 6px;
-}
-
-.field {
-  margin-bottom: 16px;
-}
-
 .eyebrow {
   color: var(--mtrl-sys-color-primary);
   font-size: 11px;
@@ -184,6 +315,27 @@ p {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 14px;
+}
+
+/*
+ * 功能入口分组。组名是次级标签（0.875rem / 500），不抢顶栏的层级；
+ * 组与组之间用 material 的 m-divider 分隔，上下各留 24px 与页面区块节奏对齐。
+ */
+.feature-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.feature-group-label {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+.feature-groups-divider {
+  margin-block: 24px;
 }
 
 .feature-button {
@@ -288,6 +440,11 @@ p {
   }
 }
 
+.campus-network-layout {
+  display: grid;
+  gap: 24px;
+}
+
 .network-setting-row,
 .network-action-row {
   display: flex;
@@ -309,22 +466,14 @@ p {
   line-height: 1.55;
 }
 
-.network-setting-row input[type="checkbox"] {
-  width: 20px;
-  height: 20px;
-  accent-color: var(--szu-brand);
-}
-
 .custom-network-form {
+  display: grid;
+  gap: 16px;
   margin-top: 18px;
 }
 
 .network-action-row {
   margin-top: 18px;
-}
-
-.network-status-card {
-  margin-top: 16px;
 }
 
 .network-status-grid {
@@ -340,6 +489,7 @@ p {
   overflow-wrap: anywhere;
   color: var(--szu-ink);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 凭据面板内的 tab 条与上一块的间距（页面顶栏到正文的间距已由统一规则提供）。 */
@@ -352,6 +502,7 @@ p {
 }
 
 .network-session-heading {
+  grid-column: 1 / -1;
   margin-top: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--mtrl-sys-color-outline-variant);
@@ -359,12 +510,25 @@ p {
   font-weight: 700;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 700px) {
   .campus-region-tabs,
-  .network-credential-tabs {
+  .network-credential-tabs,
+  .electricity-fields {
     width: 100%;
     max-width: 100%;
     min-width: 0;
+  }
+
+  .electricity-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .electricity-fields .electricity-room-name {
+    grid-column: auto;
+  }
+
+  .payments-wechat-content > button {
+    align-self: stretch;
   }
 }
 
@@ -426,13 +590,14 @@ p {
   justify-content: space-between;
   gap: 16px;
   padding: 14px 16px;
-  border-radius: 10px;
+  border-radius: var(--radius-inner, 4px);
   background: var(--szu-page);
   color: var(--szu-muted);
 }
 
 .electricity-location-summary strong {
   color: var(--szu-ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .electricity-section-title {
@@ -442,14 +607,8 @@ p {
 
 /*
  * 卡片自带的圆角与 1px 边框在 shadow root 的 `::part(card)` 上，宿主本身是直角。
- * 若在宿主上加 border，就会在圆角卡片外多出一层方形边框；因此把这份强调阴影
- * 也交给 part，让描边与外框共用同一个圆角。
+ * 若在宿主上加 border，就会在圆角卡片外多出一层方形边框。
  */
-.payments-card::part(card),
-.network-zone::part(card) {
-  box-shadow: 0 12px 35px color-mix(in srgb, var(--mtrl-sys-color-shadow) 7%, transparent);
-}
-
 .payments-card {
   min-width: 0;
 }
@@ -471,25 +630,15 @@ p {
   align-self: flex-start;
 }
 
-.payments-instruction,
-.payments-copy-message {
-  margin: 0;
-}
-
-.payments-copy-message {
-  color: var(--szu-muted);
-  font-size: 13px;
-  line-height: 1.65;
-}
-
 .payments-instruction {
+  margin: 0;
   line-height: 1.65;
 }
 
 .payments-link {
   display: block;
   padding: 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-inner, 4px);
   background: var(--szu-page);
   color: var(--szu-ink);
   font-size: 12px;
@@ -518,21 +667,6 @@ p {
   color: var(--szu-muted);
   font-size: 13px;
   text-align: center;
-}
-
-@media (max-width: 700px) {
-  .electricity-fields {
-    grid-template-columns: minmax(0, 1fr);
-    max-width: none;
-  }
-
-  .electricity-fields .electricity-room-name {
-    grid-column: auto;
-  }
-
-  .payments-wechat-content > button {
-    align-self: stretch;
-  }
 }
 
 .announcement-board {
@@ -610,7 +744,7 @@ p {
   flex-shrink: 0;
 }
 
-.announcement-bar-page-index {
+.announcement-nav-index {
   font-size: 11px;
   color: var(--mtrl-sys-color-on-surface-variant);
   font-variant-numeric: tabular-nums;
@@ -627,16 +761,27 @@ p {
   color: var(--mtrl-sys-color-primary);
 }
 
-.announcement-bar-nav {
+/* 公告切换控件：横条轮播与详情模态框页脚共用。 */
+.announcement-nav {
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
 }
 
-.announcement-bar-nav-btn {
+.announcement-nav-btn {
   width: 32px !important;
   min-width: 32px !important;
+  height: 32px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  overflow: hidden;
+}
+
+.announcement-nav-btn::part(button) {
+  min-width: 0 !important;
+  min-inline-size: 0 !important;
+  width: 32px !important;
   height: 32px !important;
   padding: 0 !important;
   border-radius: 50% !important;
@@ -695,15 +840,6 @@ p {
   font-size: 13px;
 }
 
-.about-layout {
-  position: relative;
-  max-width: 880px;
-  margin: 0 auto;
-  display: grid;
-  gap: 22px;
-  min-width: 0;
-}
-
 .about-header {
   padding-left: 52px;
 }
@@ -734,18 +870,19 @@ p {
   margin: 0;
 }
 
+/* 状态与动作并排靠左：整页列宽 64rem 时把按钮推到右缘会与状态彻底脱节。 */
 .about-update-toolbar {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-block: 4px 16px;
 }
 
 .update-status {
   margin: 0;
-  font-weight: 650;
+  font-size: 0.875rem;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -800,6 +937,100 @@ p {
 .changelog p {
   font-size: 14px;
   margin-bottom: 0;
+}
+
+/* 更新日志 Markdown：只服务更新提醒，不改动全局排版。 */
+.markdown-body {
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body[data-size="compact"] {
+  font-size: 12px;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: 16px 0 8px;
+  font-size: 1em;
+  font-weight: 600;
+  color: var(--mtrl-sys-color-on-surface);
+}
+
+.markdown-body :is(p, ul, ol, blockquote, table, pre, figure) {
+  margin: 0 0 10px;
+}
+
+.markdown-body :is(ul, ol) {
+  padding-left: 20px;
+}
+
+.markdown-body li + li {
+  margin-top: 4px;
+}
+
+.markdown-body a {
+  color: var(--mtrl-sys-color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.markdown-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--mtrl-sys-color-surface-container);
+  font-size: 0.92em;
+  /* 行内代码里的长 token（链接/标识符）在窄屏必须能折行。 */
+  overflow-wrap: anywhere;
+}
+
+.markdown-body pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: var(--mtrl-sys-color-surface-container);
+}
+
+.markdown-body pre code {
+  padding: 0;
+  background: none;
+}
+
+.markdown-body blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--mtrl-sys-color-outline-variant);
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+.markdown-body table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown-body :is(th, td) {
+  padding: 6px 10px;
+  border: 1px solid var(--mtrl-sys-color-outline-variant);
+}
+
+.markdown-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+.markdown-body hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--mtrl-sys-color-outline-variant);
 }
 
 .about-download-note {
@@ -952,6 +1183,7 @@ p {
   border-collapse: collapse;
   font-size: 0.875rem;
   line-height: 1.25rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .data-table th {
@@ -1227,6 +1459,30 @@ p {
   color: var(--mtrl-sys-color-on-error-container);
 }
 
+/* ---------- 对话框 ---------- */
+
+/*
+ * 关闭叉号统一放在标题栏左上角。
+ *
+ * material 默认把它排在标题右侧（`order` 默认、右边距 -8px），关闭按钮本身由
+ * theme/material-defaults.ts 全局开启。这里只改位置：`order: -1` 让它排到标题前，
+ * 负的 inline-start 边距与 material 自己的左侧布局一致；全屏对话框原本就在左侧，
+ * 同样的覆盖不会破坏它。`::part` 只作用于 m-dialog shadow 内部的那个真实按钮。
+ */
+m-dialog::part(header-close) {
+  order: -1;
+  margin-block: -8px 0;
+  margin-inline: -8px 0;
+}
+
+/*
+ * 不可关闭的阻塞/进度对话框：material 的布尔属性无法表达「显式关闭」，
+ * 全局默认打开 closeButton 后只能从宿主上标记并隐藏这个按钮。
+ */
+m-dialog.dialog-no-close::part(header-close) {
+  display: none;
+}
+
 /* ==========================================================================
    应用外壳：导航 + 内容
    ========================================================================== */
@@ -1238,14 +1494,41 @@ p {
   color: var(--mtrl-sys-color-on-surface);
 }
 
-/* 窄屏：底部导航栏固定，内容区留出底部空间。 */
+/*
+ * 窄屏：底部导航栏固定，内容区留出底部空间。
+ *
+ * `.app-nav-bar` 是外层壳：底色、上边框、`z-index`、高度测量与原生小白条
+ * 取色都读它。material 的 `m-navigation-bar` 是壳里透明的 `.app-nav-bar-inner`，
+ * 在它上面叠一层 `.app-nav-indicator`（motion 驱动的滑动药丸）。药丸颜色定义
+ * 在壳上：inner 把 material 的 `secondary-container` 覆盖成透明以隐藏它自己
+ * 每项独立淡入的药丸，若药丸也用那个令牌就会被一起覆盖掉。
+ */
 .app-nav-bar {
+  --app-nav-indicator-bg: var(--mtrl-sys-color-secondary-container);
   position: fixed;
   inset-inline: 0;
   inset-block-end: 0;
   z-index: 20;
   background: var(--mtrl-sys-color-surface-container);
   border-block-start: 1px solid var(--mtrl-sys-color-outline-variant);
+}
+
+.app-nav-bar-inner {
+  position: relative;
+  z-index: 1;
+  /* 背景交给外层壳，避免两层同色叠加。 */
+  --mtrl-sys-color-surface-container: transparent;
+  /* 隐藏 material 自带的选中药丸，改由 `.app-nav-indicator` 跨项滑动绘制。 */
+  --mtrl-sys-color-secondary-container: transparent;
+  background: transparent;
+}
+
+.app-nav-indicator {
+  position: absolute;
+  z-index: 0;
+  border-radius: var(--mtrl-sys-shape-corner-full, 9999px);
+  background: var(--app-nav-indicator-bg);
+  pointer-events: none;
 }
 
 .app-content {
@@ -1259,6 +1542,11 @@ p {
    * （见 src/StudyPage.tsx 的占位提示与 src/app-content/UpdateNotice.tsx）。
    */
   container-type: inline-size;
+}
+
+/* 桌面 pin/feature 子窗口不渲染底部导航栏，去掉为其预留的底部空间。 */
+.app-frame[data-child-window] .app-content {
+  padding-block-end: 0;
 }
 
 /* 宽屏：侧边导航栏，内容区左移。 */
@@ -1321,10 +1609,10 @@ body:not(:has(.app-nav-bar)) m-snackbar::part(snackbar) {
   bottom: 16px !important;
 }
 
-/* 初始化向导有常驻底部操作栏，Snackbar 抬到操作栏上方。 */
+/* 初始化向导有常驻底部操作栏，Snackbar 抬到操作栏上方（高度由向导实测写回，已含安全区）。 */
 body:has(.onboarding-actions) m-snackbar::part(snackbar),
 body:has(.onboarding-actions) .app-snackbar::part(snackbar) {
-  bottom: calc(65px + env(safe-area-inset-bottom, 0px) + 16px) !important;
+  bottom: calc(var(--onboarding-actions-height, 89px) + 16px) !important;
 }
 
 /* ---------- 页面容器 ---------- */
@@ -1377,32 +1665,75 @@ body:has(.onboarding-actions) .app-snackbar::part(snackbar) {
 }
 
 /* ---------- 初始化设置向导 ---------- */
+/* 头部压成一行：品牌标 + 标题居左，步数居右，进度条独占一行。 */
+.onboarding-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.onboarding-header-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.onboarding-header-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--mtrl-sys-color-on-surface);
+}
+
+.onboarding-header-step {
+  margin-inline-start: auto;
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
 .onboarding-wizard {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
+  font-variant-numeric: tabular-nums;
   /* 给常驻底栏留出空间，长步骤滚到底时最后一块不会被盖住。 */
-  padding-block: 24px 96px;
+  padding-block: 24px calc(var(--onboarding-actions-height, 89px) + 24px);
 }
 
 /*
  * 底栏通过 portal 挂到 body，因此这里的 fixed 相对视口定位，不受
  * .app-content 的 container-type 影响。z-index 10 高于页面内容与顶栏，
  * 低于 Snackbar（1000）和 Dialog 的 top layer。
+ *
+ * 背景条横向撑满视口，但内容收在与向导正文同宽的一列里：宽屏下「上一步」
+ * 与卡片左缘对齐，不再贴着视口边缘。
  */
 .onboarding-actions {
   position: fixed;
   inset-inline: 0;
   inset-block-end: 0;
   z-index: 10;
+  box-sizing: border-box;
+  padding-inline: clamp(16px, 4vw, 40px);
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+  background: var(--mtrl-sys-color-surface);
+  border-block-start: 1px solid var(--mtrl-sys-color-outline-variant);
+}
+
+.onboarding-actions-inner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
   flex-wrap: wrap;
-  padding: 12px clamp(16px, 4vw, 40px) calc(12px + env(safe-area-inset-bottom, 0px));
-  background: var(--mtrl-sys-color-surface);
-  border-block-start: 1px solid var(--mtrl-sys-color-outline-variant);
+  inline-size: 100%;
+  /* 与 PageSurface maxWidth="md" 的正文列同宽。 */
+  max-inline-size: 48rem;
+  margin-inline: auto;
+  padding-block: 12px;
 }
 
 .onboarding-actions-group {
@@ -1544,12 +1875,7 @@ m-top-app-bar::part(trailing) {
 }
 
 /* ---------- 外观设置 ---------- */
-.appearance-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
+/* 外层节奏交给 .settings-panel / .onboarding-wizard，这里只管种子色控件本身。 */
 .seed-grid {
   display: flex;
   flex-wrap: wrap;
@@ -1586,24 +1912,14 @@ m-top-app-bar::part(trailing) {
 }
 
 .seed-swatch-check {
-  color: #fff;
+  /* 勾色不写死白色：浅色种子（黄、青）上白勾会看不见，改用表面的反色。 */
+  color: var(--mtrl-sys-color-on-primary);
+  filter: drop-shadow(0 0 1px color-mix(in srgb, var(--mtrl-sys-color-shadow) 45%, transparent));
 }
 
 .seed-swatch-label {
   font-size: 0.75rem;
   color: var(--mtrl-sys-color-on-surface-variant);
-}
-
-.seed-custom {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.seed-custom > :first-child {
-  flex: 1;
-  min-inline-size: 12rem;
 }
 
 /* Android Monet 风格的 4 色取色预览。 */
@@ -1704,8 +2020,9 @@ m-top-app-bar::part(trailing) {
 
 .section-title {
   margin: 0 0 6px;
-  font-size: 1.25rem;
-  font-weight: 600;
+  /* 与应用内区块标题（h2 text-lg font-medium）一致的一档。 */
+  font-size: 1.125rem;
+  font-weight: 500;
   letter-spacing: -0.01em;
 }
 
@@ -1764,7 +2081,10 @@ m-top-app-bar::part(trailing) {
 }
 
 /* ---------- 页面过渡 ----------
-   只在建立/回退页面层级时播放；tab 切换（data-motion="none"）不动。 */
+   `forward` / `back`：建立或回退页面层级（push / back）时的 CSS 入场。
+   顶级部件之间切换（底栏 / rail）走 motion 的 fade-through，由
+   src/motion/PageTransition.tsx 直接驱动元素，不经过 `data-motion`；
+   同一逻辑页面内的 tab、筛选器切换（data-motion="none"）不动。 */
 .page-transition {
   min-block-size: 100%;
 }
@@ -1803,12 +2123,20 @@ m-top-app-bar::part(trailing) {
   .page-transition[data-motion] {
     animation: none;
   }
+
+  /* 骨架屏的脉冲只是装饰性运动，减弱动效偏好下直接静止。 */
+  .animate-pulse {
+    animation: none;
+  }
 }
 
 /* ---------- 原生控件（M3 外观） ---------- */
 /*
- * OJ 样例区需要与蒙层逐字符对齐，material 的 TextField 无法定制内部
+ * OJ 样例区需要与空白标记层逐字符对齐，material 的 TextField 无法定制内部
  * textarea 的字体与内边距，因此这里保留原生 textarea 并沿用 M3 外观。
+ * 结构为「滚动容器 + 双层同流」：.md-sample-field 是外层滚动容器（兼 M3 外观），
+ * 内部内容 wrapper 按最宽行撑开，textarea（文本层）与空白标记层叠放其上，
+ * 滚动由外层容器统一驱动，两层天然同步。
  */
 .md-sample-field {
   inline-size: 100%;
@@ -1819,7 +2147,7 @@ m-top-app-bar::part(trailing) {
   min-block-size: 4.5rem;
 }
 
-.md-sample-field:focus-visible {
+.md-sample-field:focus-within {
   outline: 2px solid var(--mtrl-sys-color-primary);
   outline-offset: -1px;
   border-color: var(--mtrl-sys-color-primary);
@@ -1831,59 +2159,153 @@ m-top-app-bar::part(trailing) {
 }
 
 /* ---------- 设置页 ---------- */
+/*
+ * 版式约定（设置页与初始化向导共用）：
+ * - 一条内容列，宽度由 PageSurface 的 maxWidth 决定，tab 面板不再各自设上限；
+ * - 区块之间 24px，卡片正文不重复加内边距（material 的 .mtrl-card__content
+ *   自带 16px，页面自己再写 p-4 会变成 32px）；
+ * - 数字全部等宽，端口、版本、大小、计数在更新时不抖。
+ */
 .settings-page {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
   min-inline-size: 0;
-}
-
-.settings-tabs-desktop {
-  display: flex;
-  gap: 4px;
-  overflow-x: auto;
-  border-block-end: 1px solid var(--mtrl-sys-color-outline-variant);
-}
-
-.settings-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 16px;
-  border: none;
-  border-block-end: 3px solid transparent;
-  background: none;
-  color: var(--mtrl-sys-color-on-surface-variant);
-  font: inherit;
-  font-size: 0.875rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.settings-tab[data-selected] {
-  color: var(--mtrl-sys-color-primary);
-  border-block-end-color: var(--mtrl-sys-color-primary);
-}
-
-.settings-tab-icon {
-  inline-size: 1rem;
-  block-size: 1rem;
-  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-panel {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
   min-inline-size: 0;
 }
 
+.settings-panel > * {
+  min-inline-size: 0;
+}
+
+/* ---------- 设置行 ---------- */
+/* 标题 + 说明 + 控件：行间分隔线由 .setting-list 统一画，行自己不带边框。 */
+.setting-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.setting-list > * + * {
+  border-block-start: 1px solid var(--mtrl-sys-color-outline-variant);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-block-size: 56px;
+  padding-block: 12px;
+}
+
+.setting-row-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+.setting-row-icon > svg {
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.setting-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.setting-row-title {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--mtrl-sys-color-on-surface);
+}
+
+.setting-row-description {
+  /* 说明文字限制在 ~68ch：再宽的卡片也不会拉出一行上百字符的小字。 */
+  margin: 0;
+  max-inline-size: 68ch;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+.setting-row-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- 卡片内分组 ---------- */
+/* 卡片里需要再分节时用它，而不是嵌套第二张 m-card（卡中卡的圆角会脏）。 */
+.card-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--mtrl-sys-color-outline-variant);
+}
+
+.card-group-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--mtrl-sys-color-on-surface);
+}
+
+/* ---------- 进行中提示 ---------- */
+/* 指示器 + 一句说明，替代各页面自写的 p-4 flex 组合。 */
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+/* ---------- 对齐的定义列表 ---------- */
+/* 「标签：值」成对展示（账户信息、版本信息），冒号由布局代替，不写进文案。 */
+.detail-list {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 8px 24px;
+  margin: 0;
+}
+
+.detail-list dt {
+  font-size: 0.875rem;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+.detail-list dd {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--mtrl-sys-color-on-surface);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- 设置表单 ---------- */
+/*
+ * 表单收在 36rem：整页列宽给到 64rem 是为了让区块与顶栏同宽，但输入框铺满
+ * 一千像素既难读也难对齐标签。卡片里的表单左对齐、窄一档。
+ */
 .settings-form {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  max-inline-size: 36rem;
 }
 
 .settings-section {
@@ -1914,6 +2336,8 @@ m-top-app-bar::part(trailing) {
   font-size: 0.75rem;
   line-height: 1rem;
   font-weight: 500;
+  /* 标签里常是计数与分数，等宽数字避免数值变化时宽度抖动。 */
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -1957,6 +2381,75 @@ m-top-app-bar::part(trailing) {
   color: var(--mtrl-sys-color-info);
 }
 
+.md-chip[data-color="tertiary"] {
+  background: color-mix(in srgb, var(--mtrl-sys-color-tertiary) 20%, var(--mtrl-sys-color-surface));
+  color: var(--mtrl-sys-color-tertiary);
+}
+
+/* 分类色板的 Chip 变体：按需补档，与 bg-accent-N 对应。 */
+.md-chip[data-color="accent-1"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-01) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-01);
+}
+
+.md-chip[data-color="accent-2"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-02) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-02);
+}
+
+.md-chip[data-color="accent-3"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-03) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-03);
+}
+
+.md-chip[data-color="accent-4"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-04) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-04);
+}
+
+.md-chip[data-color="accent-5"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-05) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-05);
+}
+
+.md-chip[data-color="accent-6"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-06) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-06);
+}
+
+.md-chip[data-color="accent-7"] {
+  background: color-mix(
+    in srgb,
+    var(--mtrl-sys-color-accent-07) 20%,
+    var(--mtrl-sys-color-surface)
+  );
+  color: var(--mtrl-sys-color-accent-07);
+}
+
 /* variant="primary" 语义着色（AC/WA/TLE/Judging 等以实心显色，不被设置页主题主色覆盖） */
 .md-chip[data-variant="primary"][data-color="success"] {
   background: var(--mtrl-sys-color-success);
@@ -1994,19 +2487,38 @@ m-top-app-bar::part(trailing) {
 }
 
 /* 收起时仅折叠高度，不移出无障碍树（与 HeroUI 的 Accordion 行为一致）。 */
+/*
+ * 面板折叠用 grid 0fr → 1fr：收起态 0fr 行 + 内层 min-height: 0 让轨道真正
+ * 收到 0；面板自身 overflow: hidden 兜住内层溢出。grid-template-rows 的过渡
+ * 在 Chromium 107+ 有动画，更旧的内核直开直关，功能不受影响（能力门控：
+ * 不为旧内核加降级副本）。
+ *
+ * 展开态限高 min(100rem, 75dvh)：内容没超阈值时照常全展开、由页面滚动；
+ * 超长内容（几十个视频的已完成列表）在面板内滚动，避免单卡占满整页。
+ * dvh 由兼容管线给旧内核生成 --szu-viewport-height 回退。
+ */
 .disclosure-panel {
+  display: grid;
+  grid-template-rows: 0fr;
   overflow: hidden;
-  max-block-size: 0;
   opacity: 0;
   transition:
-    max-block-size 240ms cubic-bezier(0.2, 0, 0, 1),
+    grid-template-rows 240ms cubic-bezier(0.2, 0, 0, 1),
     opacity 180ms;
+}
+
+.disclosure-panel > .disclosure-content {
+  /* 0fr 轨道的自动最小尺寸来自网格项；清掉它轨道才能收到 0。 */
+  min-height: 0;
 }
 
 .disclosure-panel[data-open],
 .disclosure[data-open] > .disclosure-panel {
-  max-block-size: 100rem;
+  grid-template-rows: 1fr;
   opacity: 1;
+  max-block-size: min(100rem, 75dvh);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .disclosure-indicator {
@@ -2380,4 +2892,9 @@ m-card {
 .adaptive-tabs-item-check {
   flex-shrink: 0;
   font-size: 1rem;
+}
+
+/* 巡课播放：同步小窗隐藏控制条，只保留画面与标签。 */
+.patrol-tile .art-bottom {
+  display: none;
 }

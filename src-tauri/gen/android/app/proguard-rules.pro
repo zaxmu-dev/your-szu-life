@@ -32,6 +32,9 @@
 -keep class in.rinne.your_szu_life.AuthCookieBridge { public *; }
 -keep class in.rinne.your_szu_life.UoocTaskBridge { public *; }
 -keep class in.rinne.your_szu_life.UoocTaskService { public *; }
+-keep class in.rinne.your_szu_life.StorageDirectoryBridge { public *; }
+-keep class in.rinne.your_szu_life.PermissionBridge { public *; }
+-keep class in.rinne.your_szu_life.LogFileBridge { public *; }
 -keep class in.rinne.your_szu_life.MainActivity {
     public <init>(...);
     public *;
@@ -60,3 +63,11 @@
 # Enrollment callbacks are resolved by name from Rust JNI.
 -keep class in.rinne.your_szu_life.EnrollmentTaskBridge { public *; }
 -keep class in.rinne.your_szu_life.EnrollmentTaskService { public *; }
+
+-keep class in.rinne.your_szu_life.WebviewCookieBridge { public *; }
+-keep class in.rinne.your_szu_life.TimetableNotificationBridge { public *; }
+-keep class in.rinne.your_szu_life.TimetableReminderReceiver { public *; }
+-keep class in.rinne.your_szu_life.TimetableLiveUpdateService { public *; }
+-keep class in.rinne.your_szu_life.TimetableLiveUpdateBridge { public *; }
+-keep class in.rinne.your_szu_life.LiveReminderSession { public *; }
+-keep class in.rinne.your_szu_life.ProgressRingIcon { public *; }

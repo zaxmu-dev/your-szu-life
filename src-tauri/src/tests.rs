@@ -3,27 +3,46 @@ use std::collections::BTreeSet;
 #[test]
 fn command_names_match_handlers_manifest_and_local_permissions() {
     let commands: BTreeSet<_> = [
-        include_str!("app_content/commands.rs"),
-        include_str!("appearance/commands.rs"),
-        include_str!("auth/commands.rs"),
-        include_str!("onboarding/commands.rs"),
-        include_str!("storage/commands.rs"),
-        include_str!("settings/commands.rs"),
-        include_str!("campus_network/commands.rs"),
-        include_str!("campus_payments/commands.rs"),
-        include_str!("uooc/commands.rs"),
-        include_str!("oj/commands.rs"),
-        include_str!("enrollment/commands.rs"),
-        include_str!("ocr/commands.rs"),
-        include_str!("embedding_model/commands.rs"),
-        include_str!("notification/commands.rs"),
-        include_str!("netproxy/commands.rs"),
+        include_str!("../crates/szu-core/src/activity/commands.rs"),
+        include_str!("../crates/szu-app-content/src/app_content/commands.rs"),
+        include_str!("../crates/szu-core/src/appearance/commands.rs"),
+        include_str!("../crates/szu-core/src/auth/commands.rs"),
+        include_str!("../crates/szu-core/src/onboarding/commands.rs"),
+        include_str!("../crates/szu-core/src/storage/commands.rs"),
+        include_str!("../crates/szu-core/src/settings/commands.rs"),
+        include_str!("../crates/szu-ai/src/commands.rs"),
+        include_str!("../crates/szu-core/src/campus_network/commands.rs"),
+        include_str!("../crates/szu-core/src/demo/commands.rs"),
+        include_str!("../crates/szu-core/src/campus_payments/commands.rs"),
+        include_str!("../crates/szu-uooc/src/uooc/commands.rs"),
+        include_str!("../crates/szu-oj/src/oj/commands.rs"),
+        include_str!("../crates/szu-lms/src/lms/commands.rs"),
+        include_str!("../crates/szu-signin/src/signin/commands.rs"),
+        include_str!("../crates/szu-jxxk/src/jxxk/commands.rs"),
+        include_str!("../crates/szu-enrollment/src/enrollment/commands.rs"),
+        include_str!("../crates/szu-enrollment/src/enrollment/evaluation/commands.rs"),
+        include_str!("../crates/szu-download/src/file_manager/commands.rs"),
+        include_str!("../crates/szu-runtime/src/ocr/commands.rs"),
+        include_str!("../crates/szu-runtime/src/embedding_model/commands.rs"),
+        include_str!("../crates/szu-core/src/notification/commands.rs"),
+        include_str!("../crates/szu-core/src/permissions/commands.rs"),
+        include_str!("../crates/szu-core/src/startup/commands.rs"),
+        include_str!("../crates/szu-core/src/analytics/commands.rs"),
+        include_str!("../crates/szu-timetable/src/timetable/commands.rs"),
+        include_str!("../crates/szu-todos/src/todos/commands.rs"),
+        include_str!("../crates/szu-core/src/netproxy/commands.rs"),
+        include_str!("../crates/szu-mesh/src/mesh/commands.rs"),
+        include_str!("../crates/szu-mesh/src/mesh/pair_login/commands.rs"),
+        include_str!("../crates/szu-mesh/src/settings_sync/commands.rs"),
+        include_str!("../crates/szu-core/src/ports/commands.rs"),
     ]
     .into_iter()
     .flat_map(|source| source.lines())
     .filter_map(|line| {
         line.strip_prefix("pub(crate) fn ")
             .or_else(|| line.strip_prefix("pub(crate) async fn "))
+            .or_else(|| line.strip_prefix("pub fn "))
+            .or_else(|| line.strip_prefix("pub async fn "))
     })
     .filter_map(|line| line.split_once('(').map(|(name, _)| name.to_owned()))
     .chain(
@@ -69,4 +88,23 @@ fn command_names_match_handlers_manifest_and_local_permissions() {
         .filter_map(|line| line.split_once('"').map(|(name, _)| name.replace('-', "_")))
         .collect();
     assert_eq!(commands, permissions);
+}
+
+/// 扫码取景器只需要相机；麦克风、屏幕共享等仍交给各平台默认行为。
+#[test]
+fn webview_permission_allows_camera_only() {
+    use tauri::webview::{PermissionKind, PermissionResponse};
+
+    assert_eq!(
+        crate::app::webview_permission(PermissionKind::Camera),
+        PermissionResponse::Allow
+    );
+    assert_eq!(
+        crate::app::webview_permission(PermissionKind::Microphone),
+        PermissionResponse::Default
+    );
+    assert_eq!(
+        crate::app::webview_permission(PermissionKind::DisplayCapture),
+        PermissionResponse::Default
+    );
 }

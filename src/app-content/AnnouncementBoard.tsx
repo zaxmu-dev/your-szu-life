@@ -1,20 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { invoke } from "@tauri-apps/api/core";
-import { Card, Dialog, LoadingIndicator, Button } from "material/react";
+import { useCallback, useEffect, useState } from "react";
+import { Card, LoadingIndicator, Button } from "material/react";
 import { Banner } from "../ui";
-import {
-  LuArrowLeft,
-  LuArrowRight,
-  LuArrowUpRight,
-  LuChevronRight,
-  LuImage,
-  LuMegaphone,
-} from "react-icons/lu";
+import { useRemoteImage } from "../resources/remote";
+import { LuArrowLeft, LuArrowRight, LuChevronRight, LuImage, LuMegaphone } from "react-icons/lu";
 import { useAppContent } from "./context";
-import { contentTime, openPublicUrl } from "./external";
-import { useLogicalNavigation } from "../logical-navigation";
+import { contentTime } from "./external";
 import { parseDeepLinkUrl } from "../deep-link";
+import { AnnouncementModal } from "./AnnouncementModal";
 import type { Announcement } from "./types";
 
 export type AnnouncementLinkTarget =
@@ -40,40 +32,18 @@ export function AnnouncementImage({
   url?: string | null;
   title: string;
 }) {
-  const url = sourceUrl?.trim();
-  const [image, setImage] = useState<{ url: string; src?: string; failed?: boolean }>();
-  const request = useRef<{ url: string; promise: Promise<string> } | undefined>(undefined);
+  const url = sourceUrl?.trim() ?? "";
+  const { src, failed } = useRemoteImage(url || undefined, "announcement");
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
-    if (!url) return;
-    let active = true;
-    if (request.current?.url !== url) {
-      request.current = { url, promise: invoke<string>("load_announcement_image", { url }) };
-    }
-    void request.current.promise
-      .then((src) => {
-        if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(src)) {
-          throw new Error("Invalid native image response");
-        }
-        if (active) setImage({ url, src });
-      })
-      .catch(() => {
-        if (active) setImage({ url, failed: true });
-      });
-    return () => {
-      active = false;
-    };
+    setBroken(false);
   }, [url]);
 
-  const current = image?.url === url ? image : undefined;
+  const failedNow = Boolean(url) && (failed || broken);
   return (
     <span className="announcement-image">
-      {current?.src && !current.failed ? (
-        <img
-          src={current.src}
-          alt={title + "头图"}
-          loading="lazy"
-          onError={() => setImage({ url: current.url, failed: true })}
-        />
+      {url && src && !failedNow ? (
+        <img src={src} alt={title + "头图"} loading="lazy" onError={() => setBroken(true)} />
       ) : (
         <span
           className="announcement-image-placeholder"
@@ -81,17 +51,13 @@ export function AnnouncementImage({
           aria-label={
             !url
               ? title + "暂无头图"
-              : current?.failed
+              : failedNow
                 ? title + "头图加载失败"
                 : "正在加载" + title + "头图"
           }
         >
-          {!url || current?.failed ? (
-            <LuImage aria-hidden="true" />
-          ) : (
-            <LoadingIndicator size={16} />
-          )}
-          <span>{!url ? "暂无头图" : current?.failed ? "头图暂不可用" : "正在加载头图"}</span>
+          {!url || failedNow ? <LuImage aria-hidden="true" /> : <LoadingIndicator size={16} />}
+          <span>{!url ? "暂无头图" : failedNow ? "头图暂不可用" : "正在加载头图"}</span>
         </span>
       )}
     </span>
@@ -99,7 +65,6 @@ export function AnnouncementImage({
 }
 
 export function AnnouncementBoard() {
-  const navigation = useLogicalNavigation();
   const { snapshot, error, refreshing } = useAppContent();
   const feed = snapshot?.announcements;
   const units = feed?.data?.announcements;
@@ -111,8 +76,7 @@ export function AnnouncementBoard() {
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [carouselPaused, setCarouselPaused] = useState(false);
-  const [activeModal, setActiveModal] = useState<Announcement | null>(null);
-  const [openError, setOpenError] = useState<string>();
+  const [modalOpen, setModalOpen] = useState(false);
 
   const announcementCount = displayUnits.length;
   const hasMultipleAnnouncements = announcementCount > 1;
@@ -121,25 +85,29 @@ export function AnnouncementBoard() {
     setCurrentIndex((index) =>
       announcementCount === 0 ? 0 : Math.min(index, announcementCount - 1),
     );
+    // 公告列表变空（例如刷新后已经撤下）时不要再把详情模态框留在屏幕上。
+    setModalOpen((open) => open && announcementCount > 0);
   }, [announcementCount]);
 
   useEffect(() => {
-    if (!hasMultipleAnnouncements || carouselPaused) return;
+    // 详情模态框打开时暂停自动轮播，否则内容会在阅读中途自己换掉。
+    if (!hasMultipleAnnouncements || carouselPaused || modalOpen) return;
     const timer = window.setInterval(() => {
       setCurrentIndex((index) => (index + 1) % announcementCount);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [announcementCount, carouselPaused, hasMultipleAnnouncements]);
+  }, [announcementCount, carouselPaused, hasMultipleAnnouncements, modalOpen]);
 
-  const showPrevious = () => {
-    setCurrentIndex((index) => (index - 1 + announcementCount) % announcementCount);
-  };
-  const showNext = () => {
-    setCurrentIndex((index) => (index + 1) % announcementCount);
-  };
+  const showPrevious = useCallback(() => {
+    setCurrentIndex((index) =>
+      announcementCount === 0 ? 0 : (index - 1 + announcementCount) % announcementCount,
+    );
+  }, [announcementCount]);
+  const showNext = useCallback(() => {
+    setCurrentIndex((index) => (announcementCount === 0 ? 0 : (index + 1) % announcementCount));
+  }, [announcementCount]);
 
   const currentAnnouncement = displayUnits[currentIndex];
-  const linkTarget = activeModal?.goto ? resolveAnnouncementLink(activeModal.goto) : null;
 
   return (
     <section
@@ -190,7 +158,7 @@ export function AnnouncementBoard() {
           <button
             type="button"
             className="announcement-bar-trigger"
-            onClick={() => setActiveModal(currentAnnouncement)}
+            onClick={() => setModalOpen(true)}
             aria-label={`查看公告详情：${currentAnnouncement.title}`}
           >
             <span className="announcement-bar-prefix">
@@ -202,7 +170,7 @@ export function AnnouncementBoard() {
 
             <span className="announcement-bar-suffix">
               {hasMultipleAnnouncements && (
-                <span className="announcement-bar-page-index">
+                <span className="announcement-nav-index">
                   {currentIndex + 1}/{announcementCount}
                 </span>
               )}
@@ -211,10 +179,10 @@ export function AnnouncementBoard() {
           </button>
 
           {hasMultipleAnnouncements && (
-            <div className="announcement-bar-nav">
+            <div className="announcement-nav">
               <Button
                 variant="text"
-                className="announcement-bar-nav-btn"
+                className="announcement-nav-btn"
                 aria-label="上一条公告"
                 onClick={showPrevious}
               >
@@ -222,7 +190,7 @@ export function AnnouncementBoard() {
               </Button>
               <Button
                 variant="text"
-                className="announcement-bar-nav-btn"
+                className="announcement-nav-btn"
                 aria-label="下一条公告"
                 onClick={showNext}
               >
@@ -252,81 +220,17 @@ export function AnnouncementBoard() {
         </Card>
       )}
 
-      {/* 点击弹出的公告详情模态框 */}
-      {activeModal &&
-        createPortal(
-          <Dialog
-            open={!!activeModal}
-            headline={activeModal.title}
-            role="dialog"
-            aria-label={activeModal.title}
-            className="announcement-modal max-w-lg w-full"
-            onClose={() => {
-              setActiveModal(null);
-              setOpenError(undefined);
-            }}
-            actions={
-              <>
-                <Button
-                  variant="text"
-                  onClick={() => {
-                    setActiveModal(null);
-                    setOpenError(undefined);
-                  }}
-                >
-                  关闭
-                </Button>
-                {linkTarget && (
-                  <Button
-                    variant="filled"
-                    onClick={() => {
-                      if (linkTarget.kind === "internal") {
-                        setActiveModal(null);
-                        setOpenError(undefined);
-                        void navigation.push(linkTarget.route);
-                      } else {
-                        setOpenError(undefined);
-                        void openPublicUrl(linkTarget.url).catch(() =>
-                          setOpenError("无法打开系统浏览器，请稍后重试。"),
-                        );
-                      }
-                    }}
-                  >
-                    {linkTarget.kind === "internal" ? "在软件内打开" : "在浏览器打开"}
-                    {linkTarget.kind === "internal" ? (
-                      <LuArrowRight className="ml-1" aria-hidden="true" />
-                    ) : (
-                      <LuArrowUpRight className="ml-1" aria-hidden="true" />
-                    )}
-                  </Button>
-                )}
-              </>
-            }
-          >
-            <div className="flex flex-col gap-4 max-h-[70vh] overflow-y-auto pr-1">
-              {/* 图片区域（可选） */}
-              {activeModal.pic && (
-                <div className="rounded-lg overflow-hidden border border-outline-variant/60 w-full aspect-[16/9] bg-surface-container-high">
-                  <AnnouncementImage url={activeModal.pic} title={activeModal.title} />
-                </div>
-              )}
-
-              {/* 描述文本（可选） */}
-              {activeModal.desc && (
-                <div className="announcement-modal-desc text-sm text-foreground leading-relaxed whitespace-pre-wrap">
-                  {activeModal.desc}
-                </div>
-              )}
-
-              {openError && (
-                <p className="announcement-open-error text-error text-xs" role="alert">
-                  {openError}
-                </p>
-              )}
-            </div>
-          </Dialog>,
-          document.body,
-        )}
+      {/* 点击弹出的公告详情模态框：与横条共用 currentIndex，页脚可翻看相邻公告 */}
+      {modalOpen && currentAnnouncement && (
+        <AnnouncementModal
+          announcement={currentAnnouncement}
+          index={currentIndex}
+          total={announcementCount}
+          onPrevious={showPrevious}
+          onNext={showNext}
+          onClose={() => setModalOpen(false)}
+        />
+      )}
     </section>
   );
 }

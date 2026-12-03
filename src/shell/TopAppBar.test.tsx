@@ -11,6 +11,14 @@ import { mockElementRects } from "../test-layout";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  WebviewWindow: vi.fn(),
+  getCurrentWebviewWindow: vi.fn(() => ({
+    activityName: vi.fn(() => Promise.resolve("main")),
+    onCloseRequested: vi.fn(() => Promise.resolve(() => {})),
+    setTitle: vi.fn(() => Promise.resolve()),
+  })),
+}));
 
 function renderAt(path: string) {
   const history = createMemoryHistory({
@@ -83,6 +91,19 @@ describe("TopAppBar", () => {
     ).toBe(false);
   });
 
+  it("shows the pin action on desktop child pages only", async () => {
+    (window as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
+    renderAt("/study/uooc");
+    expect(await screen.findByRole("button", { name: "固定为独立窗口" })).toBeInTheDocument();
+    cleanup();
+
+    // hub 页（无返回键）不出现 pin 按钮。
+    renderAt("/study");
+    await screen.findByRole("button", { name: "打开命令面板搜索" });
+    expect(screen.queryByRole("button", { name: "固定为独立窗口" })).not.toBeInTheDocument();
+    delete (window as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__;
+  });
+
   it("opens the command palette from the search action on every page", async () => {
     renderAt("/study");
 
@@ -106,16 +127,17 @@ describe("顶栏块不被放进带 gap 的容器", () => {
     "/study",
     "/life",
     "/settings",
-    "/study/class-timetable",
+    "/study/timetable",
     "/study/oj",
     "/study/uooc",
     "/study/academic",
+    "/study/grades",
     "/study/enrollment",
     "/life/campus-payments",
   ];
 
   // 页面级容器类里自带 gap 的几个（见 src/index.css）。
-  const gapContainers = ["settings-page", "oj-page", "about-layout", "electricity-page"];
+  const gapContainers = ["settings-page", "oj-page", "electricity-page"];
 
   it.each(pages)("%s", async (path) => {
     renderAt(path);
@@ -146,12 +168,12 @@ describe("顶栏块不被放进带 gap 的容器", () => {
 describe("页面转场", () => {
   it("plays when a page is pushed and when it is popped by back", async () => {
     const router = renderAt("/study");
-    const entry = await screen.findByRole("button", { name: /上课时间表/ });
+    const entry = await screen.findByRole("button", { name: /^课表/ });
     expect(document.querySelector(".page-transition")?.getAttribute("data-motion")).toBe("forward");
 
     fireEvent.click(entry);
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/study/class-timetable"));
-    expect(await screen.findByRole("heading", { name: "上课时间表" })).toBeInTheDocument();
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/study/timetable"));
+    expect(await screen.findByRole("heading", { name: "课表" })).toBeInTheDocument();
     expect(document.querySelector(".page-transition")?.getAttribute("data-motion")).toBe("forward");
 
     fireEvent.click(screen.getByRole("button", { name: "返回上一页" }));
@@ -163,10 +185,28 @@ describe("页面转场", () => {
   it("stays off for tab switches inside a single logical page", async () => {
     const router = renderAt("/settings");
 
-    fireEvent.click(await screen.findByRole("tab", { name: "网络" }));
+    // 设置页的 tab 列表在平台判定完成后才稳定（「后台」是桌面专属 tab），
+    // 先等它出现再取节点，避免点到列表重建前的旧节点。
+    await screen.findByRole("tab", { name: /后台/ });
+    fireEvent.click(screen.getByRole("tab", { name: "网络" }));
     await vi.waitFor(() => expect(router.state.location.href).toContain("tab=network"));
     await vi.waitFor(() =>
       expect(document.querySelector(".page-transition")?.getAttribute("data-motion")).toBe("none"),
     );
+  });
+
+  it("plays fade-through when the bottom navigation switches destinations", async () => {
+    const router = renderAt("/");
+
+    fireEvent(
+      await screen
+        .findByRole("heading", { name: "首页" })
+        .then(() => document.querySelector("m-navigation-bar") as HTMLElement),
+      new CustomEvent("change", { detail: { value: "study" }, bubbles: true, composed: true }),
+    );
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/study"));
+    expect(await screen.findByRole("heading", { name: "学习" })).toBeInTheDocument();
+    // fade-through 由 motion 直接驱动元素，不写入 `data-motion`。
+    expect(document.querySelector(".page-transition")?.getAttribute("data-motion")).toBe("none");
   });
 });

@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
 import { AnnouncementBoard, AnnouncementImage } from "./AnnouncementBoard";
@@ -36,6 +36,11 @@ const announcements: Announcement[] = [
   { title: "公告三", pic: "https://example.com/three.png", goto: "https://example.com/three" },
 ];
 
+const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+  .buffer;
+let createObjectURL: ReturnType<typeof vi.fn>;
+let revokeObjectURL: ReturnType<typeof vi.fn>;
+
 function makeSnapshot(
   units: Announcement[] | undefined,
   feedError: ContentError | null = null,
@@ -48,6 +53,8 @@ function makeSnapshot(
     repositoryMessage: null,
     refreshing: false,
     nextAutomaticCheckAt: null,
+    updateChannel: "stable",
+    updateChannelFallback: false,
     announcements: {
       data: units === undefined ? null : { announcements: units },
       lastAttemptAt: null,
@@ -79,7 +86,19 @@ function mockContent(snapshot: AppContentSnapshot, error?: string) {
 
 describe("AnnouncementBoard compact bar & modal", () => {
   beforeEach(() => {
-    vi.mocked(invoke).mockResolvedValue("data:image/png;base64,AA==");
+    createObjectURL = vi.fn(() => "blob:announcement");
+    revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    vi.mocked(invoke).mockResolvedValue(pngBytes);
   });
 
   afterEach(() => {
@@ -109,6 +128,27 @@ describe("AnnouncementBoard compact bar & modal", () => {
     expect(screen.getByRole("img", { name: "无图公告暂无头图" })).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: "有图公告头图" })).not.toBeInTheDocument();
     expect(invoke).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:announcement");
+  });
+
+  it("renders the picture through a typed blob URL and revokes it on unmount", async () => {
+    const { unmount } = render(
+      <AnnouncementImage url="https://example.com/one.png" title="有图公告" />,
+    );
+
+    expect(await screen.findByRole("img", { name: "有图公告头图" })).toHaveAttribute(
+      "src",
+      "blob:announcement",
+    );
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect((createObjectURL.mock.calls[0][0] as Blob).type).toBe("image/png");
+    expect(invoke).toHaveBeenCalledWith("load_remote_resource", {
+      url: "https://example.com/one.png",
+      kind: "announcement",
+    });
+
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:announcement");
   });
 
   it("renders compact announcement bar with title and counter", () => {
@@ -149,11 +189,83 @@ describe("AnnouncementBoard compact bar & modal", () => {
     // Modal is opened
     expect(screen.getByRole("dialog", { name: "公告一" })).toBeInTheDocument();
     expect(screen.getByText("第一条公告内容描述")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close dialog" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
 
     // Close modal
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("browses neighbouring announcements from the open modal footer", () => {
+    mockContent(makeSnapshot(announcements));
+    render(<AnnouncementBoard />);
+
+    fireEvent.click(screen.getByRole("button", { name: /查看公告详情：公告一/ }));
+
+    const dialog = screen.getByRole("dialog", { name: "公告一" });
+    // 横条上有一对同名按钮，断言必须限定在 dialog 内。
+    expect(within(dialog).getByText("1/3")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "下一条公告" }));
+    expect(dialog).toHaveAttribute("aria-label", "公告二");
+    expect(within(dialog).getByText("2/3")).toBeInTheDocument();
+    expect(within(dialog).getByText("第二条公告内容描述")).toBeInTheDocument();
+    // 横条与模态框共用同一个下标：关掉后横条停在刚浏览的那条。
+    expect(screen.getByTestId("announcement-bar")).toHaveTextContent("公告二");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "上一条公告" }));
+    expect(dialog).toHaveAttribute("aria-label", "公告一");
+    expect(within(dialog).getByText("1/3")).toBeInTheDocument();
+
+    // 反向环绕到末条。
+    fireEvent.click(within(dialog).getByRole("button", { name: "上一条公告" }));
+    expect(dialog).toHaveAttribute("aria-label", "公告三");
+    expect(within(dialog).getByText("3/3")).toBeInTheDocument();
+  });
+
+  it("switches announcements with arrow keys while the modal is open", () => {
+    mockContent(makeSnapshot(announcements));
+    render(<AnnouncementBoard />);
+
+    fireEvent.click(screen.getByRole("button", { name: /查看公告详情：公告一/ }));
+    const dialog = screen.getByRole("dialog", { name: "公告一" });
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(dialog).toHaveAttribute("aria-label", "公告二");
+    expect(within(dialog).getByText("2/3")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(dialog).toHaveAttribute("aria-label", "公告一");
+    expect(within(dialog).getByText("1/3")).toBeInTheDocument();
+  });
+
+  it("hides modal browsing controls for a single announcement", () => {
+    mockContent(makeSnapshot([announcements[0]]));
+    render(<AnnouncementBoard />);
+
+    fireEvent.click(screen.getByRole("button", { name: /查看公告详情：公告一/ }));
+
+    const dialog = screen.getByRole("dialog", { name: "公告一" });
+    expect(within(dialog).queryByRole("button", { name: "上一条公告" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "下一条公告" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/\d+\/\d+/)).not.toBeInTheDocument();
+  });
+
+  it("does not auto-cycle announcements while the modal is open", () => {
+    vi.useFakeTimers();
+    mockContent(makeSnapshot(announcements));
+    render(<AnnouncementBoard />);
+
+    fireEvent.click(screen.getByRole("button", { name: /查看公告详情：公告一/ }));
+    const dialog = screen.getByRole("dialog", { name: "公告一" });
+
+    act(() => {
+      vi.advanceTimersByTime(15000);
+    });
+
+    expect(dialog).toHaveAttribute("aria-label", "公告一");
+    vi.useRealTimers();
   });
 
   it("opens in browser when goto URL is HTTP/HTTPS", () => {

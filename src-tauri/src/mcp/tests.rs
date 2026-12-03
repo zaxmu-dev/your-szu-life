@@ -27,12 +27,24 @@ fn test_resources_uris_and_metadata() {
     assert!(uris.contains(&"your-szu-life://data/network/status"));
     assert!(uris.contains(&"your-szu-life://data/electricity/status"));
     assert!(uris.contains(&"your-szu-life://data/enrollment/timetable"));
+    assert!(uris.contains(&"your-szu-life://data/enrollment/grades"));
+    assert!(uris.contains(&"your-szu-life://data/evaluation/pending"));
     assert!(uris.contains(&"your-szu-life://data/uooc/courses"));
     assert!(uris.contains(&"your-szu-life://data/oj/contests"));
+    assert!(uris.contains(&"your-szu-life://data/todos"));
+    assert!(uris.contains(&"your-szu-life://data/todos/notification-settings"));
+    assert!(uris.contains(&"your-szu-life://data/notification/settings"));
     assert!(uris.contains(&"your-szu-life://data/app/announcements"));
+    assert!(uris.contains(&"your-szu-life://data/app/update"));
     assert!(uris.contains(&"your-szu-life://data/network/proxy"));
     assert!(uris.contains(&"your-szu-life://data/settings/snapshot"));
     assert!(uris.contains(&"your-szu-life://data/onboarding/status"));
+    assert!(uris.contains(&"your-szu-life://data/app/integration"));
+    assert!(uris.contains(&"your-szu-life://data/mesh/status"));
+    assert!(uris.contains(&"your-szu-life://data/mesh/devices"));
+    assert!(uris.contains(&"your-szu-life://data/mesh/campus-access"));
+    assert!(uris.contains(&"your-szu-life://data/sync/status"));
+    assert!(uris.contains(&"your-szu-life://data/sync/items"));
 }
 
 #[test]
@@ -65,6 +77,8 @@ fn test_all_tools_registered() {
     assert!(tool_names.contains(&"enrollment_search_courses"));
     assert!(tool_names.contains(&"enrollment_get_academic_record"));
     assert!(tool_names.contains(&"enrollment_get_academic_progress"));
+    assert!(tool_names.contains(&"evaluation_list_pending"));
+    assert!(tool_names.contains(&"evaluation_run"));
 
     // 5. UOOC 模块工具
     assert!(tool_names.contains(&"uooc_get_courses"));
@@ -92,7 +106,8 @@ fn test_all_tools_registered() {
 
     // 9. 公共内容模块工具
     assert!(tool_names.contains(&"app_get_announcements"));
-    assert!(tool_names.contains(&"app_get_contributors"));
+    assert!(tool_names.contains(&"app_check_update"));
+    assert!(tool_names.contains(&"app_set_update_channel"));
 
     // 10. 设置与安全模块工具
     assert!(tool_names.contains(&"settings_get_snapshot"));
@@ -108,6 +123,21 @@ fn test_all_tools_registered() {
 
     // 13. 初始化设置进度
     assert!(tool_names.contains(&"onboarding_get_status"));
+
+    // 14. 外部集成状态（WorkBuddy 等）
+    assert!(tool_names.contains(&"integration_get_status"));
+
+    // 14. 待办聚合与截止提醒
+    assert!(tool_names.contains(&"todos_list"));
+    assert!(tool_names.contains(&"todos_get_settings"));
+    assert!(tool_names.contains(&"todos_set_settings"));
+
+    // 15. 设备自组网与设置同步
+    assert!(tool_names.contains(&"mesh_get_status"));
+    assert!(tool_names.contains(&"mesh_list_devices"));
+    assert!(tool_names.contains(&"mesh_get_campus_access"));
+    assert!(tool_names.contains(&"sync_get_status"));
+    assert!(tool_names.contains(&"sync_list_items"));
 
     // 验证每个工具都有描述且参数 schema 合法
     for tool in &tools {

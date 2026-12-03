@@ -34,12 +34,19 @@ const result = {
   beginDate: "2026-09-01",
   endDate: "2026-10-01",
   currentRemaining: 10,
+  observedRemaining: 10,
+  observedAtMs: null,
+  rechargeCreditKwh: 0,
+  elapsedUsedKwh: 0,
   readings: [],
   summary: {
     totalUsed: null,
-    dailyAverage: null,
-    validDays: 0,
+    weeklyDailyAverage: null,
+    monthlyDailyAverage: null,
     predictionDailyAverage: null,
+    estimatedRemaining: 10,
+    rechargeCreditKwh: 0,
+    elapsedUsedKwh: 0,
     estimatedDaysLeft: null,
     observedDate: null,
     expired: false,
@@ -56,7 +63,25 @@ function mock(extra: (command: string) => unknown = () => undefined) {
     if (command === "get_electricity_options") return options;
     if (command === "get_electricity_settings") return null;
     if (command === "query_electricity") return result;
-    if (command === "get_notification_settings") return { electricity: false };
+    if (command === "get_notification_settings")
+      return {
+        enabled: true,
+        campusNetwork: true,
+        enrollment: true,
+        uooc: true,
+        todo: {
+          enabled: true,
+          discovery: true,
+          ojQuiz: true,
+          uoocExam: true,
+          uoocHomework: true,
+          uoocCourseEnd: true,
+          lmsHomework: true,
+          electricityOutage: false,
+          checkin: true,
+          leadMinutes: [10080, 4320, 1440, 120],
+        },
+      };
     return null;
   });
 }
@@ -116,6 +141,13 @@ it("persists the dorm only after the query returns data", async () => {
         buildingName: building,
         roomName: "601",
       },
+    }),
+  );
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("save_notification_settings", {
+      settings: expect.objectContaining({
+        todo: expect.objectContaining({ electricityOutage: true }),
+      }),
     }),
   );
   expect(onComplete).toHaveBeenCalled();

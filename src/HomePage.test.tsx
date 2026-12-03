@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { invoke } from "@tauri-apps/api/core";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
@@ -9,7 +9,7 @@ import { routeTree } from "./routeTree.gen";
 import { listen } from "@tauri-apps/api/event";
 import { authFailureFor, normalizeAuthState } from "./auth";
 import { registerDebugTap } from "./shell/use-debug-mode";
-import { toast } from "./ui";
+import { mockElementRects } from "./test-layout";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -104,6 +104,8 @@ describe("frontend smoke tests", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // jsdom 没有布局；让校园网页面的 AdaptiveTabs 走宽屏 segmented 档。
+    mockElementRects({ "adaptive-tabs": 1024 });
     vi.mocked(listen).mockResolvedValue(() => undefined);
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "get_auth_state") return "unauthenticated";
@@ -123,28 +125,21 @@ describe("frontend smoke tests", () => {
   it("reaches the about panel from the unauthenticated footer link", async () => {
     const { testRouter } = renderRouterApp();
     expect(await screen.findByRole("heading", { name: "请完成统一认证" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /关于 · 检查更新/ }));
+    fireEvent.click(screen.getByRole("button", { name: "关于与更新" }));
     await waitFor(() => expect(testRouter.state.location.pathname).toBe("/settings"));
-    expect(await screen.findByRole("heading", { name: "关于" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "关于与更新" })).toBeInTheDocument();
   });
 
-  it("enters the home page immediately and refreshes the session in the background", async () => {
+  it("enters the home page immediately without frontend session polling", async () => {
     mockSignedIn();
 
     renderRouterApp();
     expect(await screen.findByRole("heading", { name: "首页" })).toBeInTheDocument();
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("refresh_auth_session"));
+    expect(invoke).not.toHaveBeenCalledWith("refresh_auth_session");
 
-    const initialCalls = vi
-      .mocked(invoke)
-      .mock.calls.filter(([command]) => command === "refresh_auth_session").length;
     fireEvent(window, new Event("focus"));
-    await waitFor(() =>
-      expect(
-        vi.mocked(invoke).mock.calls.filter(([command]) => command === "refresh_auth_session")
-          .length,
-      ).toBeGreaterThan(initialCalls),
-    );
+    await act(async () => {});
+    expect(invoke).not.toHaveBeenCalledWith("refresh_auth_session");
   });
 
   it("does not overwrite automatic recovery with a late initial state response", async () => {
@@ -196,20 +191,15 @@ describe("frontend smoke tests", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_debug_mode", { enabled: true }));
   });
 
-  it("keeps 成绩查询 on the study page with a placeholder toast notification", async () => {
+  it("navigates 成绩查询 to the grades page", async () => {
     mockSignedIn();
-    const infoSpy = vi.spyOn(toast, "info");
 
     const { testRouter } = renderRouterApp("/study");
     const feature = await screen.findByRole("button", { name: /^成绩查询/ });
-    expect(feature).toHaveTextContent("暂未实现 · 即将支持");
+    expect(feature).toHaveTextContent("各学期课程成绩、学分与 GPA");
     fireEvent.click(feature);
 
-    expect(infoSpy).toHaveBeenCalledWith("成绩查询功能即将支持", {
-      description: "当前仅提供入口占位",
-    });
-    expect(testRouter.state.location.pathname).toBe("/study");
-    infoSpy.mockRestore();
+    await waitFor(() => expect(testRouter.state.location.pathname).toBe("/study/grades"));
   });
 
   it("opens the accessible account menu and logout confirmation", async () => {
@@ -271,6 +261,22 @@ describe("frontend smoke tests", () => {
     expect(await screen.findByRole("heading", { name: "日历与待办" })).toBeInTheDocument();
   });
 
+  it("places the timetable widget between announcements and the calendar", async () => {
+    mockSignedIn();
+
+    // 两张卡片的顺序由今日课程与待办决定；这里没有 Channel 数据，
+    // 应保持默认顺序（课表在前），不应在首帧就闪跳。
+    renderRouterApp();
+    const hero = await screen.findByTestId("hero-card");
+    const timetable = await screen.findByRole("heading", { name: "课表" });
+    const calendar = screen.getByRole("heading", { name: "日历与待办" });
+
+    expect(hero.compareDocumentPosition(timetable) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      timetable.compareDocumentPosition(calendar) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("keeps the account trigger avatar-free and the top bar as the only header", async () => {
     mockSignedIn();
 
@@ -288,14 +294,18 @@ describe("frontend smoke tests", () => {
 
     renderRouterApp("/study");
     expect(await screen.findByRole("heading", { name: "学习" })).toBeInTheDocument();
-    expect(document.querySelectorAll(".feature-icon svg")).toHaveLength(6);
+    expect(document.querySelectorAll(".feature-icon svg")).toHaveLength(10);
     for (const [label, description] of [
-      ["上课时间表", "查看各节次上课时间"],
+      ["课表", "本周课程、学期课表与待签提醒"],
+      ["签到/打卡", "畅课与 SZU 考勤签到"],
       ["OJ", "班级、测验与编程练习"],
       ["UOOC刷课", "优课在线视频任务"],
+      ["畅课 lms", "课程待办与站内通知"],
+      ["监察巡课", "课程直播与录播回放"],
       ["选课", "查课、抢课与选课期间课表"],
       ["学业完成查询", "培养方案、学分与课程完成情况"],
-      ["成绩查询", "暂未实现 · 即将支持"],
+      ["成绩查询", "各学期课程成绩、学分与 GPA"],
+      ["教学评价", "学生评教、待评清单与一键完成"],
     ]) {
       expect(screen.getByRole("button", { name: new RegExp(`^${label}`) })).toHaveTextContent(
         description,
@@ -343,8 +353,9 @@ describe("frontend smoke tests", () => {
     });
 
     renderRouterApp("/life/campus-network");
-    expect(await screen.findByText("教工区登录")).toBeInTheDocument();
-    expect(screen.getByText("当前推测网络状态：未登录(教工区)")).toBeInTheDocument();
+    expect(await screen.findByText("当前推测网络状态：未登录(教工区)")).toBeInTheDocument();
+    const staffPanel = document.querySelector('[data-region-panel="staff"]');
+    expect(within(staffPanel as HTMLElement).getByText("教工区")).toBeInTheDocument();
   });
 
   it("navigates from the life page to the campus network controls and back", async () => {
@@ -379,11 +390,15 @@ describe("frontend smoke tests", () => {
     expect(screen.getByRole("tab", { name: "教工区" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "宿舍区" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "教工区" }));
-    expect(screen.getByText("教工区登录")).toBeInTheDocument();
+    const staffPanel = document.querySelector('[data-region-panel="staff"]');
+    expect(within(staffPanel as HTMLElement).getByText("教工区")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "宿舍区" }));
+    const dormPanel = document.querySelector('[data-region-panel="dormitory"]');
+    expect(within(dormPanel as HTMLElement).getByText("宿舍区")).toBeInTheDocument();
     const toggle = screen.getByRole("switch", { name: "开启宿舍区自动登录" });
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    // 两个区域面板常驻挂载，按面板收窄查询。
+    fireEvent.click(within(dormPanel as HTMLElement).getByRole("button", { name: "保存设置" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("save_dorm_network_settings", expect.anything()),
     );
@@ -432,7 +447,7 @@ describe("frontend smoke tests", () => {
     mockSignedIn();
 
     renderRouterApp("/settings");
-    expect(await screen.findByText("确认账户资料")).toBeInTheDocument();
+    expect(await screen.findByText("账户与个人信息")).toBeInTheDocument();
     // 设置是顶级部件之一，靠导航部件回首页，顶栏不再给返回键。
     expect(screen.queryByRole("button", { name: "返回上一页" })).not.toBeInTheDocument();
   });

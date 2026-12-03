@@ -4,8 +4,13 @@ export type ContentError = {
   retryAt: number | null;
 };
 
+export type AnnouncementMode = "silent" | "popup" | "alert";
+
 export type Announcement = {
   title: string;
+  id?: string;
+  mode?: AnnouncementMode;
+  conditions?: { ver?: string } | null;
   pic?: string | null;
   desc?: string;
   goto?: string;
@@ -22,12 +27,14 @@ export type FeedSnapshot<T> = {
   data: T | null;
   lastAttemptAt: number | null;
   lastSuccessAt: number | null;
-  source: "primary" | "fallback" | "github" | null;
+  source: "primary" | "fallback" | "github" | "cnb" | null;
   fromCache: boolean;
   error: ContentError | null;
 };
 
 export type Repository = { fullName: string; url: string };
+
+export type UpdateChannel = "stable" | "canary";
 
 export type AppContentSnapshot = {
   revision: number;
@@ -40,6 +47,10 @@ export type AppContentSnapshot = {
   repositoryMessage: string | null;
   refreshing: boolean;
   nextAutomaticCheckAt: number | null;
+  /** 当前选中的更新频道。 */
+  updateChannel: UpdateChannel;
+  /** 稳定版暂无正式 release，当前展示的是回退的测试版内容。 */
+  updateChannelFallback: boolean;
   announcements: FeedSnapshot<{ announcements: Announcement[] }>;
   update: FeedSnapshot<UpdateInfo>;
   updateAvailable: boolean;

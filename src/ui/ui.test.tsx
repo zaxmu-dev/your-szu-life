@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 import "../test-setup-element-internals";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Switch } from "material/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   Avatar,
@@ -11,6 +12,8 @@ import {
   NumberField,
   Pagination,
   resetToasts,
+  SettingList,
+  SettingRow,
   Table,
   toast,
 } from "./index";
@@ -142,9 +145,9 @@ describe("Pagination", () => {
 
 describe("NumberField", () => {
   it("clamps to the range", () => {
-    const onChange = vi.fn();
+    const onCommit = vi.fn();
     render(
-      <NumberField value={1} minValue={1} maxValue={5} onChange={onChange}>
+      <NumberField value={1} minValue={1} maxValue={5} onCommit={onCommit}>
         <NumberField.Group>
           <NumberField.DecrementButton />
           <NumberField.Input />
@@ -156,7 +159,55 @@ describe("NumberField", () => {
     expect(screen.getByRole("button", { name: "减少" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "增加" })).toBeEnabled();
     screen.getByRole("button", { name: "增加" }).click();
-    expect(onChange).toHaveBeenCalledWith(2);
+    expect(onCommit).toHaveBeenCalledWith(2);
+  });
+
+  it("keeps typing unclamped and commits on blur", () => {
+    const onCommit = vi.fn();
+    render(
+      <NumberField value={10} minValue={1} maxValue={99} step={1} onCommit={onCommit}>
+        <NumberField.Group>
+          <NumberField.Input />
+        </NumberField.Group>
+      </NumberField>,
+    );
+    const input = document.querySelector(".number-stepper-input") as HTMLInputElement;
+    // 键入中间值 1 也会上报（不做每键钳制），最终提交时才钳制。
+    fireEvent.input(input, { target: { value: "1" } });
+    fireEvent.blur(input, { target: { value: "999" } });
+    expect(onCommit).toHaveBeenLastCalledWith(99);
+  });
+});
+
+describe("SettingRow", () => {
+  it("keeps the control's own accessible name unambiguous", () => {
+    render(
+      <SettingList>
+        <SettingRow title="自动同步" description="只同步白名单内容">
+          <Switch aria-label="开启自动同步" />
+        </SettingRow>
+      </SettingList>,
+    );
+    // 行不加同名分组：按标签查询只命中控件本身。
+    expect(screen.getAllByLabelText("开启自动同步")).toHaveLength(1);
+    expect(screen.getByText("自动同步")).toBeInTheDocument();
+    expect(screen.getByText("只同步白名单内容")).toBeInTheDocument();
+  });
+
+  it("keeps the icon out of the accessibility tree", () => {
+    render(
+      <SettingRow icon={<span data-testid="row-icon">i</span>} title="外观">
+        <button type="button">更改</button>
+      </SettingRow>,
+    );
+    const icon = screen.getByTestId("row-icon");
+    expect(icon.closest("[aria-hidden='true']")).not.toBeNull();
+  });
+
+  it("omits the description paragraph when none is given", () => {
+    const { container } = render(<SettingRow title="仅有标题" />);
+    expect(container.querySelector(".setting-row-description")).toBeNull();
+    expect(container.querySelector(".setting-row-control")).toBeNull();
   });
 });
 

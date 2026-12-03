@@ -1,7 +1,26 @@
-name: Build packages
+name: Build and publish packages
 
+# 两条发布通道，共用同一套构建产物：
+#   - push 到 main（或手动 workflow_dispatch）→ 刷新滚动 canary 预发布
+#   - push 版本 tag（v*）→ 发布正式 release（latest），并把同一次构建的资产
+#     同步到 canary，让测试版频道与 AUR 立刻拿到这个版本
+# 两种入口都会派发 AUR（只消费 canary tag）并回调 CNB 同步。
+# 两条通道的 release 正文都用 changelogen 按「上一个版本 tag → 当前提交」生成
+# commit 概要（没有版本 tag 时退回自动正文）。
+#
+# tag 与 canary 的去重：同一提交先随 main push 构建发布过 canary，之后再补推
+# 版本 tag 时整套构建是重复劳动。detect job 用「canary tag 指向本次提交 +
+# canary release 资产齐全」判定已构建过：此时跳过 packages 构建，publish 直接
+# 下载 canary 资产发正式版，并跳过 canary 重发与 AUR 派发（AUR 由 canary 渠道
+# 供养，main push 那次已经派发过）；CNB 同步不受影响，仍然触发（sync-cnb 的
+# 显式 if 会退出 skip 沿 needs 闭包的传播）。任何一项不满足则回退完整构建。
+# PR 的构建在 pr-build.yml 里，那个 workflow 没有任何发布 job。
+# push 只放宽到 main 与 v* tag：CNB 同步过来的 cnb/* 分支也是 push 事件，
+# 不限制的话推一次分支就会跑整套构建并覆盖 canary release。
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -12,358 +31,235 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  desktop:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x64
-            os: ubuntu-latest
-            bundles: deb appimage
-            platform: linux
-            arch: x64
-          - name: windows-x64
-            os: windows-latest
-            bundles: msi
-            platform: windows
-            arch: x64
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Vite+
-        uses: voidzero-dev/setup-vp@v1.22.0
-        with:
-          cache: true
-          run-install: false
-
-      - name: Cache Rust build artifacts
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-${{ matrix.name }}-cargo-${{ hashFiles('src-tauri/Cargo.toml', 'src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.name }}-cargo-
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            aria2 \
-            build-essential \
-            curl \
-            file \
-            libayatana-appindicator3-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            wget
-
-      - name: Install frontend dependencies
-        run: vp install --frozen-lockfile
-
-      - name: Build desktop bundles
-        run: vpr tauri build --ci --bundles ${{ matrix.bundles }}
-
-      - name: Normalize desktop bundle names
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
-          output_dir="release-packages"
-          mkdir -p "$output_dir"
-          shopt -s nullglob
-          if [[ '${{ matrix.platform }}' == 'linux' ]]; then
-            files=(
-              src-tauri/target/release/bundle/deb/*.deb
-              src-tauri/target/release/bundle/appimage/*.AppImage
-            )
-          else
-            files=(
-              src-tauri/target/release/bundle/msi/*.msi
-            )
-          fi
-          test "${#files[@]}" -gt 0
-          for file in "${files[@]}"; do
-            extension="${file##*.}"
-            cp "$file" "$output_dir/your-szu-life_${{ matrix.platform }}_${{ matrix.arch }}_${version}-release.${extension}"
-          done
-
-      - name: Upload desktop bundles
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.name }}
-          path: release-packages/*
-          if-no-files-found: error
-          retention-days: 14
-
-  android:
-    name: android
+  detect:
+    name: Resolve version & reuse check
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up Vite+
+      - name: Set up vp
         uses: voidzero-dev/setup-vp@v1.22.0
-        with:
-          cache: true
-          run-install: false
 
-      - name: Cache Rust build artifacts
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-android-cargo-${{ hashFiles('src-tauri/Cargo.toml', 'src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-android-cargo-
-
-      - name: Set up Java
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: gradle
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK packages
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;35.0.0" \
-            "ndk;27.0.12077973"
-
-      # build.rs 用 NDK 自带的 ld.lld 把 aria2c 侧车二进制打包成 APK 内的
-      # lib/<abi>/libaria2c.so（Tauri CLI 不为 Android 处理 externalBin）。
-      # 这里显式导出 NDK 路径，让构建脚本稳定找到工具链。
-      - name: Export Android NDK path
+      - name: Read version from package.json
+        id: version
         shell: bash
         run: |
-          ndk_dir="$ANDROID_HOME/ndk/27.0.12077973"
-          test -d "$ndk_dir"
-          {
-            echo "ANDROID_NDK_HOME=$ndk_dir"
-            echo "ANDROID_NDK_ROOT=$ndk_dir"
-            echo "NDK_HOME=$ndk_dir"
-          } >> "$GITHUB_ENV"
+          set -euo pipefail
+          version="$(vp node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
+          if [ -z "$version" ]; then
+            echo "::error::package.json 缺少 version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Rust targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-
-      - name: Install frontend dependencies
-        run: vp install --frozen-lockfile
-
-      - name: Configure fixed Android signing
-        if: github.ref == 'refs/heads/main'
+      - name: Detect whether this commit was already published as canary
+        id: reuse
+        # 非 tag push 一律走完整构建；tag push 只有在 canary tag 指向同一提交、
+        # 且 canary release 已带上全部对应版本资产时才复用。
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$ANDROID_KEYSTORE_BASE64"
-          test -n "$ANDROID_KEY_ALIAS"
-          test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test -n "$ANDROID_KEY_PASSWORD"
-          android_dir="src-tauri/gen/android"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$android_dir/ci-release.keystore"
-          cat > "$android_dir/keystore.properties" <<EOF
-          storeFile=ci-release.keystore
-          keyAlias=$ANDROID_KEY_ALIAS
-          storePassword=$ANDROID_KEYSTORE_PASSWORD
-          keyPassword=$ANDROID_KEY_PASSWORD
-          EOF
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$tag_version" != "$VERSION" ]; then
+            echo "::notice::tag $GITHUB_REF_NAME 与 package.json 版本 $VERSION 不一致；发布名与资产名以 package.json 为准"
+          fi
+          # ls-remote 会把附注 tag 的对象 sha 与剥离后的 commit sha 都列出来
+          # （^{ } 后缀是 peeled 引用），取最后一行保证拿到的是 commit。
+          canary_sha="$(git ls-remote origin 'refs/tags/canary' 'refs/tags/canary^{}' | awk '{print $1}' | tail -1)"
+          if [ -z "$canary_sha" ]; then
+            echo "::notice::canary tag 不存在，走完整构建"
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$canary_sha" != "$GITHUB_SHA" ]; then
+            echo "::notice::canary tag 指向 $canary_sha，不等于本次 tag 的提交 $GITHUB_SHA，走完整构建"
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          expected=(
+            "your-szu-life_linux_x64_${VERSION}-release.deb"
+            "your-szu-life_linux_x64_${VERSION}-release.AppImage"
+            "your-szu-life_windows_x64_${VERSION}-release.msi"
+            "your-szu-life_android_arm64_${VERSION}-release.apk"
+            "your-szu-life_android_arm64_${VERSION}-release.apk.gz"
+          )
+          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/canary" --jq '.assets[].name' 2>/dev/null || true)"
+          reuse=true
+          for name in "${expected[@]}"; do
+            if ! grep -qxF -- "$name" <<<"$assets"; then
+              echo "::notice::canary release 缺少资产 $name，走完整构建"
+              reuse=false
+            fi
+          done
+          if [ "$reuse" = "true" ]; then
+            echo "::notice::tag $GITHUB_REF_NAME 指向的提交已随 canary 构建发布，跳过构建并复用其资产"
+          fi
+          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
 
-      - name: Configure temporary Android signing
-        if: github.ref != 'refs/heads/main'
-        shell: bash
-        run: |
-          set -euo pipefail
-          android_dir="src-tauri/gen/android"
-          keytool -genkeypair -v \
-            -keystore "$android_dir/ci-ephemeral.keystore" \
-            -alias ci \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass changeit \
-            -keypass changeit \
-            -dname "CN=your-szu-life CI"
-          cat > "$android_dir/keystore.properties" <<'EOF'
-          storeFile=ci-ephemeral.keystore
-          keyAlias=ci
-          storePassword=changeit
-          keyPassword=changeit
-          EOF
+  packages:
+    # 构建步骤与 PR 构建共用，见 build-packages.yml。这里的入口都是可信事件
+    # （main push / 版本 tag / 手动触发），所以直接用仓库正式签名。
+    # 复用 canary 资产时整个构建被跳过，publish 改从 canary release 取资产。
+    needs: [detect]
+    if: needs.detect.outputs.reuse != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-packages.yml
+    with:
+      signing: repo
+    secrets: inherit
 
-      - name: Build Android APK
-        # The release artifact is ARM64. Explicitly limit Tauri/Gradle to the
-        # target that is built so the generated project does not require the
-        # default armv7/x86 libraries that are intentionally not compiled.
-        run: vpr tauri android build --ci --apk --target aarch64 --split-per-abi
-
-      - name: Verify Android signatures
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -d '' apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print0)
-          test "${#apks[@]}" -eq 1
-          apk="${apks[0]}"
-          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
-          test -n "$apksigner"
-          "$apksigner" verify --verbose "$apk"
-
-      - name: Normalize Android APK name
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version)")"
-          mkdir -p release-packages
-          mapfile -d '' apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print0)
-          test "${#apks[@]}" -eq 1
-          apk="${apks[0]}"
-          cp "$apk" "release-packages/your-szu-life_android_arm64_${version}-release.apk"
-          gzip -9 -c "$apk" > "release-packages/your-szu-life_android_arm64_${version}-release.apk.gz"
-
-      - name: Upload Android packages
-        uses: actions/upload-artifact@v7
-        with:
-          name: android
-          path: release-packages/*
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Remove signing material
-        if: always()
-        shell: bash
-        run: rm -f src-tauri/gen/android/ci-*.keystore src-tauri/gen/android/keystore.properties
-
-  canary:
-    name: Publish canary prerelease
-    needs: [ desktop, android ]
+  publish:
+    name: Publish release
+    needs: [detect, packages]
+    # packages 被跳过（复用 canary 资产）时也要继续发布，否则正式版发不出去。
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.detect.result == 'success' &&
+        (needs.packages.result == 'success' || needs.packages.result == 'skipped')
+      }}
+    # 发布代码在 .ci/publish-github-release.mjs：同样的「先删旧资产再上传」
+    # 覆盖语义，稳定版与 canary 只是参数不同。
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency:
-      group: canary-release
+      group: release-publish
       cancel-in-progress: false
     steps:
+      - name: Check out repository
+        # 全量历史与 tag：正式版要按「上一个版本 tag → 当前 tag」生成 release notes。
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up vp
+        uses: voidzero-dev/setup-vp@v1.22.0
+
       - name: Download this run's packages
+        if: needs.detect.outputs.reuse != 'true'
         uses: actions/download-artifact@v8
         with:
           path: packages
 
-      - name: Replace canary release assets
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const fs = require('node:fs/promises');
-            const path = require('node:path');
-            const repo = context.repo;
-            const tag = 'canary';
-            const root = path.resolve('packages');
-            const files = [];
-            async function collect(dir) {
-              for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-                const file = path.join(dir, entry.name);
-                if (entry.isDirectory()) await collect(file);
-                else if (entry.isFile()) files.push(file);
-              }
-            }
-            await collect(root);
-            if (!files.length) throw new Error('No packages downloaded');
-            // Each build job has already assigned a unique release filename.
-            const assets = files.sort().map(file => ({
-              file,
-              name: path.basename(file),
-            }));
-            if (new Set(assets.map(asset => asset.name)).size !== assets.length) {
-              throw new Error('Duplicate release asset names');
-            }
-            const versionMatch = assets
-              .map(asset => asset.name.match(/_(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-release\./))
-              .find(Boolean);
-            const releaseVersion = versionMatch ? versionMatch[1] : '';
-            const metadata = {
-              ...repo,
-              tag_name: tag,
-              target_commitish: context.sha,
-              name: releaseVersion ? `canary v${releaseVersion}` : 'canary',
-              body: `自动构建预发布。\n\n${releaseVersion ? `版本：${releaseVersion}\n` : ''}提交：${context.sha}\n构建：${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`,
-              draft: false,
-              prerelease: true,
-              make_latest: 'false',
-            };
-            let release;
-            try {
-              ({ data: release } = await github.rest.repos.getReleaseByTag({ ...repo, tag }));
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
-            if (release) {
-              const previousAssets = await github.paginate(github.rest.repos.listReleaseAssets, {
-                ...repo, release_id: release.id, per_page: 100,
-              });
-              for (const asset of previousAssets) {
-                await github.rest.repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
-              }
-            }
-            // Keep the rolling tag on the commit that produced these packages.
-            try {
-              await github.rest.git.updateRef({
-                ...repo, ref: `tags/${tag}`, sha: context.sha, force: true,
-              });
-            } catch (error) {
-              if (error.status !== 404 && error.status !== 422) throw error;
-              await github.rest.git.createRef({
-                ...repo, ref: `refs/tags/${tag}`, sha: context.sha,
-              });
-            }
-            ({ data: release } = release
-              ? await github.rest.repos.updateRelease({ ...metadata, release_id: release.id })
-              : await github.rest.repos.createRelease(metadata));
-            for (const asset of assets) {
-              await github.rest.repos.uploadReleaseAsset({
-                ...repo,
-                release_id: release.id,
-                name: asset.name,
-                data: await fs.readFile(asset.file),
-              });
-            }
-            // Remove any stale assets that survived the replacement, keeping
-            // only the files produced by this workflow run.
-            const currentNames = new Set(assets.map(asset => asset.name));
-            const remainingAssets = await github.paginate(github.rest.repos.listReleaseAssets, {
-              ...repo, release_id: release.id, per_page: 100,
-            });
-            for (const asset of remainingAssets) {
-              if (!currentNames.has(asset.name)) {
-                await github.rest.repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
-              }
-            }
-            core.info(`Uploaded ${assets.length} assets to ${release.html_url}`);
+      - name: Reuse canary assets
+        # 同一提交已随 canary 发布：直接从 canary release 下载资产充当本次的
+        # 待发布产物，后面两个发布步骤按正常流程走。资产名带 package.json
+        # 版本号，与 detect 的检查一致，旧的残留版本不会混进来。
+        #
+        # glob 的版本前缀必须是 `_`：资产名是
+        # your-szu-life_<platform>_<arch>_<version>-release.<ext>，版本号紧跟在
+        # 下划线之后。写成 `*-${VERSION}-release.*` 会一个都匹配不到（gh 只会
+        # 报 "no assets match the file pattern"）。
+        if: needs.detect.outputs.reuse == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p packages
+          gh release download canary --repo "$GITHUB_REPOSITORY" \
+            --pattern "*_${VERSION}-release.*" --dir packages --clobber
+          test "$(find packages -type f | wc -l)" -ge 5
+          ls -l packages
+
+      - name: Generate stable release notes
+        # changelogen（unjs/changelogen）按 tag 差异输出 commit 概要；找不到上一个
+        # 版本 tag（首个发布）就不产出文件，发布时走 generate-notes 回退。
+        # 失败不阻断发布：BODY_FILE 缺失时 .ci/publish-github-release.mjs 会回退。
+        if: github.ref_type == 'tag'
+        continue-on-error: true
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prev_tag="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | awk -v t="$TAG" 'found{print; exit} $0==t{found=1}')"
+          if [ -z "$prev_tag" ]; then
+            echo "::notice::找不到 $TAG 之前的版本 tag，跳过 changelogen，发布时回退 generate-notes"
+            exit 0
+          fi
+          echo "生成 $prev_tag..$TAG 的 commit 概要"
+          vpx changelogen@latest --dir "$GITHUB_WORKSPACE" \
+            --from "$prev_tag" --to "$TAG" --noAuthors \
+            --output "$GITHUB_WORKSPACE/release-notes.md"
+          # 文件输出会带一行「# Changelog」大标题，release 正文里是噪音，去掉。
+          sed -i '1{/^# Changelog$/d}' "$GITHUB_WORKSPACE/release-notes.md"
+
+      - name: Publish stable release
+        # 正式版的身份就是推上来的 tag；版本号、资产名以 package.json 为准。
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          TITLE: v${{ needs.detect.outputs.version }}
+          PRERELEASE: "false"
+          MAKE_LATEST: "true"
+          TARGET_COMMITISH: ${{ github.sha }}
+          BODY_FILE: release-notes.md
+          ASSET_DIR: packages
+        run: vpx .ci/publish-github-release.mjs
+
+      - name: Generate canary release notes
+        # canary 正文：changelogen 按「上一个版本 tag → 本次构建提交」生成 commit
+        # 概要，让测试版频道也能看到自上个正式版以来的更新。找不到版本 tag（首个
+        # 发布）就不产出文件，发布时走自动正文；失败不阻断发布（BODY_FILE 缺失
+        # 时 .ci/publish-github-release.mjs 会回退）。本步骤与「Generate stable
+        # release notes」按事件类型互斥、共用 release-notes.md：tag push 重发
+        # canary 时直接复用正式版那份正文（区间同为「上一个版本 tag → 当前提交」）。
+        if: github.ref_type != 'tag'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          from_tag="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | head -1 || true)"
+          if [ -z "$from_tag" ]; then
+            echo "::notice::找不到任何版本 tag，跳过 changelogen，发布时走自动正文"
+            exit 0
+          fi
+          echo "生成 $from_tag..$GITHUB_SHA 的 commit 概要"
+          vpx changelogen@latest --dir "$GITHUB_WORKSPACE" \
+            --from "$from_tag" --to "$GITHUB_SHA" --noAuthors \
+            --output "$GITHUB_WORKSPACE/release-notes.md"
+          # 文件输出会带一行「# Changelog」大标题，release 正文里是噪音，去掉。
+          sed -i '1{/^# Changelog$/d}' "$GITHUB_WORKSPACE/release-notes.md"
+
+      - name: Publish canary release
+        # 滚动 tag 指向本次构建的提交，旧资产全部替换，只保留本次的产物。
+        # tag push 时这里也让测试版频道与 AUR 直接拿到同一个版本；复用 canary
+        # 资产时 canary 已经就是这份内容，重发一遍纯属多余，跳过。
+        # 正文优先取 release-notes.md（changelogen 按「上一个版本 tag → 当前
+        # 提交」生成的 commit 概要，见上面两个生成步骤），缺失时退回自动正文。
+        if: github.ref_type != 'tag' || needs.detect.outputs.reuse != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: canary
+          VERSION: ${{ needs.detect.outputs.version }}
+          TITLE: canary v${{ needs.detect.outputs.version }}
+          PRERELEASE: "true"
+          MAKE_LATEST: "false"
+          GENERATE_NOTES: "false"
+          MOVE_TAG: "true"
+          TARGET_COMMITISH: ${{ github.sha }}
+          BODY_FILE: release-notes.md
+          ASSET_DIR: packages
+        run: vpx .ci/publish-github-release.mjs
 
   # 发布完成后拉起 rinnein/auto-aur，只重建由 canary release 供养的子包
-  # your-szu-life-bin。
+  # your-szu-life-bin。AUR 代表 canary 频道的更新频率，不为正式版另外分包。
   #
   # 跨仓库权限靠一个 GitHub App 换取临时的 installation token：
   #   - 变量 APP_CLIENT_ID：App 的 Client ID
@@ -375,10 +271,15 @@ jobs:
   # 长期 PAT。任一凭据缺失时跳过派发，不影响 release 本身的发布。
   aur:
     name: Publish to AUR
-    needs: [ canary ]
-    # 只让 main 的构建去动 AUR：本 workflow 是 on: push（无分支过滤），
-    # 其它分支的构建不该改写 AUR 上的正式包。
-    if: github.ref == 'refs/heads/main'
+    needs: [publish, detect]
+    # AUR 的 your-szu-life-bin 只吃 canary：复用 canary 资产的 tag push 里，
+    # canary 渠道在 main push 那次已经发布并派发过 AUR，这里再派发是重复劳动。
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.publish.result == 'success' &&
+        !(github.ref_type == 'tag' && needs.detect.outputs.reuse == 'true')
+      }}
     runs-on: ubuntu-latest
     steps:
       - name: Check AUR trigger credentials
@@ -436,3 +337,41 @@ jobs:
               -d @- \
               "https://api.github.com/repos/rinnein/auto-aur/dispatches"
           echo "dispatched AUR publish for $SOURCE@$TAG ($tasks)"
+
+  # 发布结束后，主动让 CNB 拉一次（CNB 侧事件 api_trigger_github_sync，
+  # 定义在 .cnb.yml，跑的是和每日定时任务同一段 pipeline：拉代码/tag + 镜像
+  # Release）。pipeline 里的 push_tags 会把版本 tag 一并拉到 CNB，正式版与
+  # canary 都会被镜像；失败不影响已经发出去的 release。
+  sync-cnb:
+    name: Trigger CNB sync
+    needs: [publish]
+    # 复用 canary 资产的 tag push 里 packages 被跳过，GitHub 的 skip 会沿
+    # needs 传递闭包扩散（publish 靠自己的 !cancelled() 才幸免，但跳过的
+    # packages 仍在 sync-cnb 的闭包里）：不写显式条件时隐式 success() 会把
+    # 这里一并跳过，正式版就不会同步到 CNB。!cancelled() 退出传播，
+    # 再用 publish.result == 'success' 保留「发布成功才同步」的严格性。
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.publish.result == 'success'
+      }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger CNB github-to-cnb pipeline
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_SYNC_TOKEN }}
+          CNB_REPO: rinnein/szu/your-szu-life
+        run: |
+          set -euo pipefail
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "::notice::未配置 CNB_SYNC_TOKEN，跳过 CNB 同步"
+            exit 0
+          fi
+          # sync 不开：CNB 那边自己有 1 小时的 lock，异步拉取即可，不占本 job 时间。
+          curl -sS --fail-with-body -X POST \
+            -H "Authorization: Bearer $CNB_TOKEN" \
+            -H "Accept: application/vnd.cnb.api+json" \
+            -H "Content-Type: application/json" \
+            -d '{"event":"api_trigger_github_sync","branch":"main"}' \
+            "https://api.cnb.cool/$CNB_REPO/-/build/start"
+          echo

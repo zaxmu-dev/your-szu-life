@@ -169,15 +169,37 @@ it("toggles visible spaces in sample field via overlay and handles original symb
   fireEvent.click(screen.getByRole("button", { name: "复制样例 1 输出" }));
   await waitFor(() => expect(copyText).toHaveBeenCalledWith(value));
 
-  // Scrolling textarea syncs overlay scroll position
-  fireEvent.scroll(field, { target: { scrollTop: 50, scrollLeft: 20 } });
-  expect(overlay.scrollTop).toBe(50);
-  expect(overlay.scrollLeft).toBe(20);
-
   // Toggle off unmounts overlay
   fireEvent.click(screen.getByRole("button", { name: "隐藏样例 1 输出空格" }));
   expect(screen.queryByTestId("whitespace-overlay")).toBeNull();
   expect(field).toHaveValue(value);
+});
+
+it("co-scrolls textarea and overlay in one scroll container without sync", () => {
+  render(<SampleField sample={1} label="输入" value={"1\n2\n3"} />);
+  fireEvent.click(screen.getByRole("button", { name: "显示样例 1 输入空格" }));
+  const field = screen.getByRole("textbox", { name: "样例 1 输入" });
+  const overlay = screen.getByTestId("whitespace-overlay");
+  const scroller = overlay.closest(".md-sample-field");
+  // 文本层与标记层是同一滚动容器的孩子：滚动天然同步，无需事件复制
+  expect(scroller).not.toBeNull();
+  expect(scroller).toContainElement(field);
+  // 文本层自身不滚动：行数全部展开（rows = 总行数），溢出裁剪交给外层容器
+  expect(field).toHaveAttribute("rows", "3");
+  expect(field.style.overflow).toBe("hidden");
+});
+
+it("renders whitespace markers with column-aware exact advances", () => {
+  // 行内 tab 在第 1 列 → 原生制表位前进 7 列；连续空格 2 个 → 2 列
+  render(<SampleField sample={1} label="输出" value={"a\tb  c"} />);
+  fireEvent.click(screen.getByRole("button", { name: "显示样例 1 输出空格" }));
+  const overlay = screen.getByTestId("whitespace-overlay");
+  const tab = overlay.querySelector('[data-whitespace="tab"]');
+  expect(tab).not.toBeNull();
+  expect(tab!.getAttribute("style")).toContain("width: 7ch");
+  const space = overlay.querySelector('[data-whitespace="space"]');
+  expect(space).not.toBeNull();
+  expect(space!.getAttribute("style")).toContain("width: 2ch");
 });
 it("renders structured cases, units and safely escaped compiler errors", () => {
   const view = render(<JudgeResult submission={finished} polling={false} onRefresh={() => {}} />);
@@ -231,75 +253,99 @@ it("isolates current-problem history and ignores late responses after switching"
     problemId: "2",
   });
 });
-it("resumes a pending result, polls sequentially until AC, then stops without a POST", async () => {
-  vi.useFakeTimers();
-  let resultCalls = 0;
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "get_oj_result")
-      return ++resultCalls === 1 ? { ...pending, status: 7 } : finished;
+it("resumes a pending result and stops when the backend channel reports a final verdict", async () => {
+  let channel: { onmessage: ((message: unknown) => void) | null } | undefined;
+  let watchCalls = 0;
+  let resolveWatch!: () => void;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "watch_oj_result") {
+      watchCalls++;
+      channel = (args as { onResult?: typeof channel })?.onResult;
+      return new Promise<void>((resolve) => {
+        resolveWatch = resolve;
+      });
+    }
     return { records: [pending], uncertain: [] };
   });
   const hook = renderHook(() => useSubmissions("site", "12", paper, p));
   await act(async () => {});
-  expect(resultCalls).toBe(1);
+  await waitFor(() => expect(watchCalls).toBe(1));
   expect(hook.result.current.polling).toBe(true);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2000);
-  });
+
+  await act(async () => channel?.onmessage?.({ ...pending, status: 7 }));
+  expect(hook.result.current.polling).toBe(true);
+
+  await act(async () => channel?.onmessage?.(finished));
   expect(hook.result.current.result?.status).toBe(0);
   expect(hook.result.current.verdict(p)).toBe(0);
   expect(hook.result.current.polling).toBe(false);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(10000);
-  });
-  expect(resultCalls).toBe(2);
-  expect(vi.mocked(invoke).mock.calls.every(([command]) => command.startsWith("get_"))).toBe(true);
+  await act(async () => resolveWatch());
+  expect(invoke).not.toHaveBeenCalledWith("submit_oj", expect.anything());
 });
-it("cancels polling on a problem change and on unmount", async () => {
-  vi.useFakeTimers();
-  vi.mocked(invoke).mockImplementation(async (command) =>
-    command === "get_oj_result" ? pending : { records: [], uncertain: [] },
-  );
+it("cancels the backend watch when the problem changes", async () => {
+  let channel: { onmessage: ((message: unknown) => void) | null } | undefined;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "watch_oj_result") {
+      channel = (args as { onResult?: typeof channel })?.onResult;
+      return new Promise<void>(() => {});
+    }
+    return { records: [], uncertain: [] };
+  });
   const hook = renderHook(({ problem }) => useSubmissions("site", "12", paper, problem), {
     initialProps: { problem: p },
   });
   await act(async () => {});
   await act(async () => hook.result.current.show(pending));
+  await waitFor(() => expect(channel).toBeDefined());
   hook.rerender({ problem: second });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(10000);
-  });
+  await act(async () => channel?.onmessage?.(finished));
   expect(hook.result.current.result).toBeUndefined();
-  const calls = vi.mocked(invoke).mock.calls.length;
   hook.unmount();
-  await vi.advanceTimersByTimeAsync(10000);
-  expect(invoke).toHaveBeenCalledTimes(calls);
 });
-it("pauses after three read failures and allows an explicit retry", async () => {
-  vi.useFakeTimers();
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "get_oj_result") throw new Error("network");
+it("surfaces backend read failures and allows an explicit retry", async () => {
+  let watchCalls = 0;
+  let rejectFirst!: (error: unknown) => void;
+  let secondChannel: { onmessage: ((message: unknown) => void) | null } | undefined;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "watch_oj_result") {
+      watchCalls++;
+      if (watchCalls === 1) {
+        return new Promise<void>((_, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      secondChannel = (args as { onResult?: typeof secondChannel })?.onResult;
+      return undefined;
+    }
     return { records: [], uncertain: [] };
   });
   const hook = renderHook(() => useSubmissions("site", "12", paper, p));
   await act(async () => {});
   await act(async () => hook.result.current.show(pending));
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(12000);
-  });
+  await waitFor(() => expect(watchCalls).toBe(1));
+  await act(async () => rejectFirst("获取判题结果失败：network；不会重新提交代码。"));
   expect(hook.result.current.polling).toBe(false);
-  expect(hook.result.current.pollError).toContain("请手动刷新");
-  vi.mocked(invoke).mockResolvedValue(finished);
+  expect(hook.result.current.pollError).toContain("不会重新提交代码");
+
   await act(async () => hook.result.current.show(pending));
+  await waitFor(() => expect(secondChannel).toBeDefined());
+  await act(async () => secondChannel?.onmessage?.(finished));
   expect(hook.result.current.result?.status).toBe(0);
 });
 it("receives CPH results only for the current account generation", async () => {
+  let channel: { onmessage: ((message: unknown) => void) | null } | undefined;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "watch_oj_result") {
+      channel = (args as { onResult?: typeof channel })?.onResult;
+      return new Promise<void>(() => {});
+    }
+    return { records: [], uncertain: [] };
+  });
   const hook = renderHook(() => useSubmissions("site", "12", paper, p));
   await act(async () => {});
   const callback = vi
     .mocked(listen)
     .mock.calls.find(([event]) => event === "oj-companion-result")![1];
-  vi.mocked(invoke).mockResolvedValue(finished);
   const payload = {
     siteId: "site",
     contestId: "12",
@@ -313,6 +359,8 @@ it("receives CPH results only for the current account generation", async () => {
   );
   expect(hook.result.current.result).toBeUndefined();
   await act(async () => callback({ event: "oj-companion-result", id: 1, payload }));
+  await waitFor(() => expect(channel).toBeDefined());
+  await act(async () => channel?.onmessage?.(finished));
   expect(hook.result.current.result?.status).toBe(0);
 });
 

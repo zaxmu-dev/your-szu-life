@@ -220,24 +220,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unlisten?.();
   }, []);
 
-  useEffect(() => {
-    if (!("Authenticated" in state)) return;
-    const requestRefresh = () => {
-      void invoke("refresh_auth_session").catch(() => undefined);
-    };
-    requestRefresh();
-    const onFocus = () => requestRefresh();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") requestRefresh();
-    };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [state]);
-
   const value = useMemo(
     () => ({ state, profile, userData, refresh, setState, setProfile }),
     [state, profile, userData],
@@ -249,4 +231,15 @@ export function useAuth() {
   const value = useContext(AuthContext);
   if (!value) throw new Error("useAuth must be used inside AuthProvider");
   return value;
+}
+
+/**
+ * 当前已认证账号的学号；未完成认证时返回 `undefined`。
+ *
+ * 供页面内的进程缓存按账号隔离，避免退出登录或切换账号后读到上一个
+ * 账号的数据。
+ */
+export function useAuthAccount(): string | undefined {
+  const { state } = useAuth();
+  return "Authenticated" in state ? state.Authenticated.studentId : undefined;
 }

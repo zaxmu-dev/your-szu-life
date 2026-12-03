@@ -21,8 +21,17 @@ import { AdaptiveTabs, Banner, Chip, bindField } from "../ui";
 import renderMathInElement from "katex/contrib/auto-render";
 import "katex/dist/katex.min.css";
 import { useLogicalNavigation } from "../logical-navigation";
-import { copyText } from "../clipboard";
-import { cleanHtml, hasContestDescription, problemMarkdown } from "./content";
+import { copyRichText } from "../clipboard";
+import {
+  cleanHtml,
+  hasContestDescription,
+  problemMarkdown,
+  problemHtml,
+  collectStatementImageUrls,
+  inlineStatementImages,
+  markdownBytes,
+  MARKDOWN_INLINE_LIMIT,
+} from "./content";
 import { CodeEditor } from "./CodeEditor";
 import { CompileOptions } from "./CompileOptions";
 import { compileOptions } from "./compile-options";
@@ -30,6 +39,7 @@ import { notifySuccess } from "./feedback";
 import { SampleField } from "./SampleField";
 import { ProblemList } from "./ProblemList";
 import { problemStatus, statusPillHtml } from "./problem-status";
+import { openImageZoom } from "./image-zoom";
 import { useOjLayout } from "./layout";
 import { SubmissionRecord } from "./SubmissionRecord";
 import { JudgeResult } from "./JudgeResult";
@@ -93,11 +103,26 @@ export function Html({ html, base, siteId }: { html: string; base: string; siteI
         ],
       });
   }, [html, base]);
+  useEffect(() => {
+    // 容器级点击委托：题面图片加载完成后点击放大；包在链接里时保持跳转，
+    // 没加载成功（无 src 或 naturalWidth 为 0）不响应。
+    const root = element.current;
+    if (!root) return;
+    const onClick = (event: MouseEvent) => {
+      const img = (event.target as HTMLElement | null)?.closest("img");
+      if (!img || img.closest("a")) return;
+      const src = img.getAttribute("src");
+      if (!src || !img.complete || img.naturalWidth === 0) return;
+      openImageZoom({ src, alt: img.alt || undefined });
+    };
+    root.addEventListener("click", onClick);
+    return () => root.removeEventListener("click", onClick);
+  }, []);
   return (
     <div className="oj-statement" ref={element} dangerouslySetInnerHTML={{ __html: safeHtml }} />
   );
 }
-function Statement({ p, paper, siteId }: { p: Problem; paper: Paper; siteId: string }) {
+export function Statement({ p, paper, siteId }: { p: Problem; paper: Paper; siteId: string }) {
   return (
     <div className="oj-statement-sections">
       <div className="oj-actions">
@@ -163,16 +188,22 @@ export function OjPaper({
   groupId,
   selected,
   tab,
+  view,
   desktop,
   port,
+  onGroupResolved,
 }: {
   site: Site;
   contestId: string;
   groupId?: string;
   selected?: string;
   tab: string;
+  /** 保留站点视图子状态：助教切到「我的班级」后，题目/标签切换不能跳回工作台。 */
+  view?: "ta" | "student";
   desktop: boolean;
   port: number;
+  /** 深链只有 contest、没有 group 时，用 paper 自带的班级补全 URL。 */
+  onGroupResolved?: (groupId: string) => void;
 }) {
   const nav = useLogicalNavigation();
   const [paper, setPaper] = useState<Paper>();
@@ -274,6 +305,14 @@ export function OjPaper({
       void flush().catch(() => {});
     };
   }, [load, flush]);
+  // 通知/待办深链只有 site + contest：paper 自带班级，用它把 URL 补全一次。
+  const resolvedGroup = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const group = paper?.contest.groupId;
+    if (groupId || !group || resolvedGroup.current === group) return;
+    resolvedGroup.current = group;
+    onGroupResolved?.(group);
+  }, [groupId, onGroupResolved, paper?.contest.groupId]);
   const applyPreferences = useCallback(
     async (preferences: Preferences) => {
       const current = loaded.current;
@@ -416,11 +455,34 @@ export function OjPaper({
         await applyPreferences(pending);
     }
   };
-  const p = paper?.problems.find((p) => problemKey(p) === selected) ?? paper?.problems[0];
+  // 深链/通知明确指定的题目优先；未指定时默认落在从第一题起第一道未 AC 的题
+  // （判定色非 success，含本地「已作答」的非编程题），全部完成则落回第一题。
+  const requested = selected ? paper?.problems.find((x) => problemKey(x) === selected) : undefined;
+  const [defaultPk, setDefaultPk] = useState<string>();
+  useEffect(() => {
+    setDefaultPk(undefined);
+  }, [paper?.account, paper?.epoch, contestId]);
+  const defaulted = defaultPk
+    ? paper?.problems.find((x) => problemKey(x) === defaultPk)
+    : undefined;
+  const p = requested ?? defaulted ?? paper?.problems[0];
   const pk = p ? problemKey(p) : "";
 
   const draft = drafts[pk];
+  // 提交与按钮禁用共用同一判据：空白代码（含只有空白字符）一律视为未填写。
+  const codeReady = !!draft?.code.trim();
   const submissions = useSubmissions(site.id, contestId, paper, p, site);
+  // 判定目录就绪后把默认题目冻结一次：编程题判定按类型异步到达，边到边跳会让视图来回动。
+  useEffect(() => {
+    if (requested || defaultPk != null || !paper) return;
+    const coding = paper.problems.filter((x) => [0, 4].includes(x.kind));
+    if (coding.some((x) => submissions.emptyVerdict(x) === "查询中")) return;
+    const target =
+      paper.problems.find(
+        (x) => problemStatus(x, submissions.verdict, submissions.emptyVerdict).tone !== "success",
+      ) ?? paper.problems[0];
+    setDefaultPk(problemKey(target));
+  }, [paper, requested, defaultPk, submissions.verdict, submissions.emptyVerdict]);
   const { records, result, refreshRecords } = submissions;
   const completionKey = progressScopeKey(progressScope(site));
   const completion = useSelector(
@@ -440,6 +502,7 @@ export function OjPaper({
         contest: contestId,
         problem: updates.problem ?? pk,
         tab: updates.tab ?? tab,
+        view,
       }),
     );
 
@@ -498,6 +561,11 @@ export function OjPaper({
   };
   const submit = (whole: boolean) =>
     action(async () => {
+      // 防误触：按钮已按 codeReady 禁用，这里兜住快捷键、状态竞态与旧草稿。
+      if (!whole) {
+        if (!codeReady) throw new Error("请先填写代码再提交");
+        if (!p?.languages.includes(draft.language)) throw new Error("请选择题目允许的编程语言");
+      }
       await flush();
       const value = await invoke<Submission>("submit_oj", {
         input: {
@@ -529,6 +597,33 @@ export function OjPaper({
       });
       notifySuccess(`已向本机工具发送 ${response.sent} 道题。`);
     });
+  const [mcpOffer, setMcpOffer] = useState<{ markdown: string; html: string }>();
+  const deliverStatement = async (markdown: string, html: string) => {
+    const { ok, rich } = await copyRichText(markdown, html);
+    if (!ok) setManualCopy(markdown);
+    else notifySuccess(rich ? "完整题面已复制（含富文本）。" : "完整题面已复制（纯文本）。");
+  };
+  const copyProblemMarkdown = async () => {
+    if (!p || !paper) return;
+    const imageUrls = collectStatementImageUrls(p, paper);
+    const urls = [paper.sourceUrl, ...imageUrls];
+    // 判定失败按公网处理：来源行照常、图片保留原地址，与旧行为一致。
+    const checks = await invoke<boolean[]>("check_campus_targets", { urls }).catch(() =>
+      urls.map(() => false),
+    );
+    const campusImages = new Set(imageUrls.filter((_, index) => checks[index + 1]));
+    const resolved = await inlineStatementImages(p, paper, async (url) => {
+      if (!campusImages.has(url)) return undefined;
+      return invoke<string>("load_oj_image", { siteId: site.id, url }).catch(() => undefined);
+    });
+    const markdown = problemMarkdown(resolved, paper, { sourceVisible: !checks[0] });
+    const html = problemHtml(resolved, paper, { sourceVisible: !checks[0] });
+    if (markdownBytes(markdown) > MARKDOWN_INLINE_LIMIT) {
+      setMcpOffer({ markdown, html });
+      return;
+    }
+    await deliverStatement(markdown, html);
+  };
   if (!paper)
     return (
       <>
@@ -705,13 +800,18 @@ export function OjPaper({
                 submissions.polling ||
                 !writable ||
                 !!incomingDrafts[pk] ||
-                !draft.code.trim() ||
+                !codeReady ||
                 !p.languages.includes(draft.language)
               }
               onClick={() => void submit(false)}
             >
               提交代码
             </Button>
+            {!codeReady && !busy && writable && (
+              // 按钮禁用本身不解释原因，空代码是最容易被误判成「点了没反应」的一种。
+              // 不用 role="status"：页面上已有保存状态这一个 live region。
+              <p className="oj-muted">请先填写代码再提交。</p>
+            )}
           </>
         ) : p.kind === 1 ? (
           p.multiple ? (
@@ -863,7 +963,7 @@ export function OjPaper({
       {/* 题目选择器：横向标签切换接入通用 AdaptiveTabs 组件。 */}
       {layout === "strip" && showSwitcher && (
         <AdaptiveTabs
-          className="oj-problem-tabs"
+          className="oj-problem-tabs oj-switcher-strip"
           label="题目列表"
           items={problemItems}
           value={pk}
@@ -912,17 +1012,8 @@ export function OjPaper({
                   {p.displayLabel}. {p.title}
                 </h2>
                 <div className="oj-actions">
-                  <Button
-                    variant="tonal"
-                    onClick={() =>
-                      void action(async () => {
-                        const markdown = problemMarkdown(p, paper);
-                        if (!(await copyText(markdown))) setManualCopy(markdown);
-                        else notifySuccess("完整题面 Markdown 已复制。");
-                      })
-                    }
-                  >
-                    复制 Markdown
+                  <Button variant="tonal" onClick={() => void action(copyProblemMarkdown)}>
+                    复制
                   </Button>
                   {desktop && [0, 4].includes(p.kind) && (
                     <Button variant="tonal" disabled={busy} onClick={() => void send()}>
@@ -1033,14 +1124,10 @@ export function OjPaper({
       {!!manualCopy &&
         typeof document !== "undefined" &&
         createPortal(
-          <Dialog
-            open={!!manualCopy}
-            headline="手动复制 Markdown"
-            onClose={() => setManualCopy(undefined)}
-          >
+          <Dialog open={!!manualCopy} headline="手动复制" onClose={() => setManualCopy(undefined)}>
             <TextField
               type="multiline"
-              aria-label="完整 Markdown"
+              aria-label="题面全文"
               readonly
               value={manualCopy ?? ""}
               className="w-full"
@@ -1048,9 +1135,42 @@ export function OjPaper({
                 host?.select();
               }}
             />
+          </Dialog>,
+          document.body,
+        )}
+      {mcpOffer &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <Dialog open headline="图片过大" onClose={() => setMcpOffer(undefined)}>
+            <div className="space-y-3">
+              <p>
+                题面图片会以内联 base64 的形式随复制内容一起写入，共约
+                {(markdownBytes(mcpOffer.markdown) / 1024 / 1024).toFixed(1)} MB（上限{" "}
+                {MARKDOWN_INLINE_LIMIT / 1024 / 1024} MB），不宜直接粘贴。
+              </p>
+              <p>可开启本地 MCP 服务，由本机上的 AI 工具直接读取题面与原图。</p>
+            </div>
             <div slot="actions">
-              <Button variant="tonal" onClick={() => setManualCopy(undefined)}>
-                关闭
+              <Button variant="text" onClick={() => setMcpOffer(undefined)}>
+                取消
+              </Button>
+              <Button
+                variant="tonal"
+                onClick={() => {
+                  const { markdown, html } = mcpOffer;
+                  setMcpOffer(undefined);
+                  void deliverStatement(markdown, html);
+                }}
+              >
+                仍然复制
+              </Button>
+              <Button
+                onClick={() => {
+                  setMcpOffer(undefined);
+                  void nav.push("/settings?tab=mcp");
+                }}
+              >
+                前往设置
               </Button>
             </div>
           </Dialog>,
@@ -1083,7 +1203,6 @@ export function OjPaper({
               >
                 前往提交记录
               </Button>
-              <Button onClick={() => setResultModalOpen(false)}>关闭</Button>
             </div>
           </Dialog>,
           document.body,

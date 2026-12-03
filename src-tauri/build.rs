@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     env,
     fs::{self, File},
     io::Cursor,
@@ -8,31 +7,13 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-const CONTENT_ENV_VARS: [&str; 2] = ["SZU_LIFE_BASE_URL", "SZU_LIFE_FALLBACK_BASE_URL"];
-
 /// Tauri CLI 只把 `bundle.externalBin` 打进桌面端安装包，Android 侧不会处理它。
 /// Android 的 `nativeLibraryDir` 只包含 APK 内 `lib/<abi>/` 的条目，所以这里把侧车
 /// 二进制以 `libaria2c.so` 的命名放进 `jniLibs` 由 Gradle 打包。
-/// 配合 `extractNativeLibs="true"` 与 `useLegacyPackaging = true`，安装时系统会将它
-/// 解压到 `nativeLibraryDir`，运行时即可直接作为可执行程序启动。
+/// 配合 `packaging.jniLibs.useLegacyPackaging = true`（AGP 据此在合并后的 manifest 里
+/// 补上 `extractNativeLibs="true"`），安装时系统会将它解压到 `nativeLibraryDir`，
+/// 运行时即可直接作为可执行程序启动。
 const ARIA2C_ANDROID_LIB_NAME: &str = "libaria2c.so";
-
-fn load_dotenv(path: &std::path::Path) -> HashMap<String, String> {
-    if !path.is_file() {
-        return HashMap::new();
-    }
-    dotenvy::from_path_iter(path)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
-        .collect::<Result<HashMap<_, _>, _>>()
-        .unwrap_or_else(|error| panic!("failed to parse {}: {error}", path.display()))
-}
-
-fn configured_value(name: &str, dotenv: &HashMap<String, String>) -> Option<String> {
-    match env::var_os(name) {
-        Some(value) => value.into_string().ok(),
-        None => dotenv.get(name).cloned(),
-    }
-}
 
 const WIN_32_URL: &str = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-32bit-build1.zip";
 const WIN_64_URL: &str = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip";
@@ -118,7 +99,8 @@ fn prepare_aria2c_binary(manifest_dir: &Path) {
             let mut extracted = false;
             for i in 0..archive.len() {
                 let mut file = archive.by_index(i).expect("zip entry error");
-                if file.name().ends_with(target_file_name) {
+                // zip 9 起 `name()` 返回 `Result`（条目名可能不是合法 UTF-8）。
+                if file.name().is_ok_and(|name| name.ends_with(target_file_name)) {
                     let mut out = File::create(&dest_path).expect("failed to create dest file");
                     std::io::copy(&mut file, &mut out).expect("failed to write binary");
                     extracted = true;
@@ -235,15 +217,12 @@ fn stage_android_sidecar_lib(manifest_dir: &Path, target: &str, sidecar: &Path) 
 
 fn main() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dotenv_path = manifest_dir.join("../.env");
-    let dotenv = load_dotenv(&dotenv_path);
-    println!("cargo:rerun-if-changed={}", dotenv_path.display());
-    for name in CONTENT_ENV_VARS {
-        if let Some(value) = configured_value(name, &dotenv) {
-            println!("cargo:rustc-env={name}={value}");
-        }
-        println!("cargo:rerun-if-env-changed={name}");
-    }
+    // 应用版本唯一来源是仓库根的 package.json（tauri.conf.json 的 version 指向它）。
+    szu_build_support::ensure_app_version_matches_package_json(
+        &manifest_dir.join("../package.json"),
+        env!("CARGO_PKG_VERSION"),
+    );
+    szu_build_support::emit_embedded_env(&manifest_dir.join("../.env"));
 
     println!("cargo:rerun-if-changed=../package.json");
     println!("cargo:rerun-if-changed=../github-accelerator.json");
@@ -257,10 +236,16 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "get_mcp_server_status",
             "set_mcp_server_enabled",
+            "take_port_notices",
             "enrollment_command",
-            "open_academic_portal",
+            "open_webvpn_portal",
             "open_enrollment_official",
             "subscribe_enrollment_state",
+            "watch_enrollment_online_users",
+            "recalculate_academic",
+            "evaluation_overview",
+            "evaluation_run",
+            "evaluation_save_config",
             "get_ocr_model_status",
             "download_ocr_model",
             "update_ocr_model",
@@ -275,6 +260,46 @@ fn main() {
             "submit_oj_companion",
             "get_oj_snapshot",
             "subscribe_oj_state",
+            "subscribe_oj_deadlines",
+            "subscribe_oj_lists",
+            "get_lms_snapshot",
+            "subscribe_lms_state",
+            "refresh_lms",
+            "signin_get_buildings",
+            "signin_get_qw_status",
+            "signin_get_timetable",
+            "signin_get_lms_rollcalls",
+            "signin_resolve_radar_point",
+            "signin_submit_lms_number",
+            "signin_submit_lms_radar",
+            "signin_submit_lms_qr",
+            "signin_submit_szu",
+            "signin_get_last_photo",
+            "signin_save_szu_photo",
+            "signin_get_automation_settings",
+            "signin_set_automation_settings",
+            "signin_share_room_join",
+            "signin_share_room_leave",
+            "signin_share_room_share_qr",
+            "signin_share_room_share_number",
+            "subscribe_signin_share_events",
+            "get_jxxk_snapshot",
+            "subscribe_jxxk_state",
+            "refresh_jxxk",
+            "jxxk_list_courses",
+            "jxxk_list_lessons",
+            "jxxk_lesson_streams",
+            "jxxk_play_urls",
+            "jxxk_download_urls",
+            "jxxk_live_stream",
+            "jxxk_download",
+            "jxxk_download_list",
+            "jxxk_download_pause",
+            "jxxk_download_resume",
+            "jxxk_download_remove",
+            "jxxk_fetch_media",
+            "jxxk_subtitle",
+            "subscribe_jxxk_downloads",
             "save_oj_site",
             "remove_oj_site",
             "login_oj",
@@ -290,17 +315,33 @@ fn main() {
             "submit_oj",
             "get_oj_records",
             "get_oj_result",
+            "watch_oj_result",
             "acknowledge_oj_submission",
             "send_oj_companion",
             "refresh_oj",
             "read_oj_notice",
+            "get_oj_managed_contests",
+            "get_oj_manage_contest",
+            "get_oj_review_list",
+            "get_oj_review_detail",
+            "save_oj_review",
+            "save_oj_review_comment",
+            "get_oj_problem_submissions",
+            "get_oj_ta_submission",
             "get_uooc_snapshot",
+            "get_ai_config",
+            "reset_ai_config",
+            "detect_ai_provider",
+            "upsert_ai_provider",
+            "remove_ai_provider",
+            "list_ai_models",
+            "preview_ai_model",
+            "set_ai_default",
             "subscribe_uooc_state",
+            "subscribe_uooc_assessments",
+            "refresh_uooc_assessments",
             "get_uooc_ai_config",
-            "get_uooc_ai_connections",
-            "save_uooc_ai_connections",
             "save_uooc_ai_preferences",
-            "list_uooc_ai_models",
             "save_uooc_quiz_mode",
             "save_uooc_quiz_answers",
             "control_uooc_quiz",
@@ -324,12 +365,15 @@ fn main() {
             "reset_uooc_qa_api_key",
             "start_uooc_qa_device_auth",
             "poll_uooc_qa_device_auth",
+            "watch_uooc_qa_device_auth",
             "upload_all_uooc_qa_bank",
             "list_uooc_exams",
             "get_uooc_exam_paper",
             "save_uooc_exam_draft",
             "submit_uooc_exam",
             "heartbeat_uooc_exam",
+            "start_uooc_exam_heartbeat",
+            "stop_uooc_exam_heartbeat",
             "list_uooc_quizzes",
             "list_uooc_homeworks",
             "get_uooc_eval_list",
@@ -347,24 +391,46 @@ fn main() {
             "uooc_qa_http_request",
             "get_app_content_snapshot",
             "refresh_app_content",
+            "set_update_channel",
             "get_contributors",
-            "load_announcement_image",
+            "load_remote_resource",
             "start_in_app_update",
             "get_credential_storage_status",
             "get_settings_snapshot",
-            "export_settings",
-            "preview_import_settings",
-            "import_settings",
+            "get_mesh_status",
+            "list_mesh_devices",
+            "set_mesh_enabled",
+            "set_mesh_campus_access",
+            "set_mesh_device_name",
+            "pair_login_host_start",
+            "pair_login_host_cancel",
+            "pair_login_take_credentials",
+            "pair_login_client_accept_url",
+            "pair_login_client_connect",
+            "pair_login_client_authorize",
+            "pair_login_client_cancel",
+            "get_sync_status",
+            "get_sync_items",
+            "trigger_sync",
+            "logout_uooc_with_mode",
+            "set_sync_item_enabled",
+            "set_active_module",
             "get_appearance",
             "save_appearance",
             "get_wallpaper_seed",
             "get_wallpaper_image",
+            "watch_wallpaper_image",
             "get_notification_settings",
             "save_notification_settings",
             "set_application_focus",
+            "subscribe_todos",
+            "refresh_todos",
+            "subscribe_timetable",
+            "refresh_timetable",
             "get_proxy_settings",
             "save_proxy_settings",
             "test_proxy_settings",
+            "check_campus_targets",
             "get_auth_state",
             "refresh_auth_session",
             "get_account_profile",
@@ -381,6 +447,11 @@ fn main() {
             "complete_onboarding_step",
             "skip_onboarding_step",
             "restart_onboarding",
+            "get_file_manager_state",
+            "pick_file_manager_directory",
+            "use_default_file_manager_directory",
+            "save_file_manager_directory",
+            "release_file_manager_pick",
             "open_network_fee_portal",
             "consume_network_fee_portal_notice",
             "get_electricity_options",
@@ -397,10 +468,17 @@ fn main() {
             "get_network_overview",
             "refresh_campus_network",
             "request_campus_network_permissions",
+            "get_permission_states",
+            "request_permissions",
+            "open_permission_settings",
+            "get_startup_settings",
+            "save_startup_settings",
             "get_debug_mode",
             "set_debug_mode",
             "clear_debug_logs",
+            "set_demo_mode",
             "get_log_info",
+            "open_log_file",
             "set_log_level",
             "get_staff_network_settings",
             "save_staff_network_settings",
@@ -413,6 +491,8 @@ fn main() {
             "trigger_dorm_login",
             "logout_campus_network",
             "consume_dorm_login_failure_notice",
+            "get_analytics_settings",
+            "save_analytics_settings",
         ]),
     ))
     .expect("failed to build Tauri ACL metadata");

@@ -1,17 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { LoadingIndicator, Button } from "material/react";
-import { Banner, Avatar, toast } from "./ui";
-import { LuArrowUpRight, LuDownload, LuRefreshCw, LuUsers } from "react-icons/lu";
-import { BrandMark, Card } from "./components";
+import { LoadingIndicator, Button, Card, Select, SelectOption } from "material/react";
+import { Banner, toast } from "./ui";
+import { LuArrowUpRight, LuDownload, LuRefreshCw } from "react-icons/lu";
+import { BrandMark } from "./components";
 import { useAppContent } from "./app-content/context";
+import { ChangelogMarkdown } from "./app-content/ChangelogMarkdown";
 import { contentTime, openPublicUrl } from "./app-content/external";
 import { clearPostponedUpdateReminder } from "./app-content/update-postpone";
 import { createTaskChannel } from "./tauri-channel";
 import { getPlatform } from "./os-info";
 import { DownloadSession } from "./DownloadSession";
-import type { AppContentSnapshot, ContributorsSnapshot } from "./app-content/types";
+import { errorMessage } from "./async-state";
+import { usePending } from "./use-pending";
+import { Contributors } from "./app-content/Contributors";
+import type { AppContentSnapshot, UpdateChannel } from "./app-content/types";
 import packageInfo from "../package.json";
 
 type UpdateProgress = {
@@ -31,6 +35,16 @@ type UpdateProgress = {
   error: string | null;
 };
 
+/**
+ * 应用内更新只有一个状态机，事件监听与命令回调都走同一个 `applyProgress`。
+ * 之前两条管道各自 toast、各自清 `updating`，同一次更新会弹两次提示。
+ */
+type UpdateRun =
+  | { status: "idle" }
+  | { status: "downloading"; progress: UpdateProgress }
+  | { status: "ready" }
+  | { status: "error"; message: string };
+
 export function updateStatus(
   snapshot: AppContentSnapshot | undefined,
   refreshing: boolean,
@@ -42,151 +56,50 @@ export function updateStatus(
   if (snapshot.configuration.status === "unconfigured" && !snapshot.repository)
     return "未配置内容源";
   if (snapshot.configuration.status === "invalid") return "内容源配置无效";
+  if (snapshot.update.data) {
+    if (snapshot.updateAvailable) {
+      return (
+        "发现新版本 " +
+        snapshot.update.data.latest_ver +
+        (snapshot.update.fromCache ? "（缓存）" : "")
+      );
+    }
+    if (snapshot.update.fromCache) return "上次检查未发现新版本（缓存）";
+    return "当前已是最新版本";
+  }
   if (snapshot.update.error) return "本次更新检查失败";
-  if (!snapshot.update.data) return "尚未完成更新检查";
-  if (snapshot.updateAvailable) return "发现新版本 " + snapshot.update.data.latest_ver;
-  if (snapshot.update.fromCache) return "上次检查未发现新版本（缓存）";
-  return "当前已是最新版本";
-}
-
-function Contributors() {
-  const [result, setResult] = useState<ContributorsSnapshot>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string>();
-  const [linkError, setLinkError] = useState<string>();
-  const [generation, setGeneration] = useState(0);
-  const request = useRef<Promise<ContributorsSnapshot> | undefined>(undefined);
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError(undefined);
-    // StrictMode reuses the same request; only entering About or explicitly retrying loads contributors.
-    request.current ??= invoke<ContributorsSnapshot>("get_contributors");
-    void request.current
-      .then((next) => {
-        if (!active) return;
-        if (!next) {
-          setError("无法读取贡献者信息，请在原生应用中重试。");
-          return;
-        }
-        setResult(next);
-      })
-      .catch(() => {
-        if (active) setError("贡献者加载失败，请检查网络后重试。");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [generation]);
-
-  const open = (url: string) => {
-    setLinkError(undefined);
-    void openPublicUrl(url).catch(() => setLinkError("无法打开系统浏览器，请稍后重试。"));
-  };
-
-  return (
-    <Card
-      title="贡献者"
-      icon={<LuUsers />}
-      description="感谢每一位参与者。列表来自公开 GitHub 仓库，按仓库缓存 24 小时"
-    >
-      <div className="grid gap-4">
-        {result?.repository && (
-          <Button
-            className="repository-link"
-            size="xs"
-            variant="text"
-            onClick={() => open(result.repository!.url)}
-          >
-            {result.repository.fullName}
-            <LuArrowUpRight aria-hidden="true" />
-          </Button>
-        )}
-        {loading && (
-          <p className="content-loading" role="status">
-            <LoadingIndicator size={16} /> 正在加载贡献者…
-          </p>
-        )}
-        {result?.status === "unconfigured" && (
-          <p className="content-muted" role="status">
-            {result.message}
-          </p>
-        )}
-        {(error || result?.error) && (
-          <Banner status="warning" role="status">
-            <Banner.Title>
-              {result?.status === "rateLimited" ? "GitHub 请求受限" : "贡献者加载失败"}
-            </Banner.Title>
-            <Banner.Description>
-              {error || result?.error?.message}
-              {result?.fromCache && " 仍显示上次成功加载的贡献者。"}
-              {result?.error?.retryAt && " 可在 " + contentTime(result.error.retryAt) + " 后重试。"}
-            </Banner.Description>
-          </Banner>
-        )}
-        {!!result?.contributors.length && (
-          <ul className="contributors-grid" aria-label="GitHub 贡献者">
-            {result.contributors.map((contributor) => (
-              <li key={contributor.login}>
-                <Button
-                  className="contributor-link"
-                  variant="text"
-                  onClick={() => open(contributor.url)}
-                  aria-label={contributor.login + " 的 GitHub 主页"}
-                >
-                  <Avatar
-                    size="sm"
-                    src={contributor.avatarUrl}
-                    alt={contributor.login + "头像"}
-                    fallback={contributor.login.slice(0, 2).toUpperCase()}
-                  />
-                  <span>{contributor.login}</span>
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {!loading && result?.status === "ready" && result.contributors.length === 0 && (
-          <p className="content-muted">该仓库暂无贡献者。</p>
-        )}
-        {result?.truncated && (
-          <p className="content-muted">仅展示前 1,000 位贡献者，完整列表请前往 GitHub。</p>
-        )}
-        {result?.fromCache && (
-          <p className="content-muted">缓存于 {contentTime(result.lastSuccessAt)}</p>
-        )}
-        {(error || result?.error) && (
-          <Button
-            variant="tonal"
-            size="xs"
-            disabled={loading}
-            onClick={() => {
-              request.current = undefined;
-              setGeneration((value) => value + 1);
-            }}
-          >
-            重新加载贡献者
-          </Button>
-        )}
-        {linkError && (
-          <p role="alert" className="content-error">
-            {linkError}
-          </p>
-        )}
-      </div>
-    </Card>
-  );
+  return "尚未完成更新检查";
 }
 
 export default function AboutPage() {
   const { snapshot, error, refreshing, refresh } = useAppContent();
-  const [openError, setOpenError] = useState<string>();
   const [platform, setPlatform] = useState<string>("unknown");
-  const [updating, setUpdating] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [updateRun, setUpdateRun] = useState<UpdateRun>({ status: "idle" });
+  const updateRunRef = useRef<UpdateRun>({ status: "idle" });
+  const pending = usePending();
+
+  const applyProgress = useCallback((payload: UpdateProgress) => {
+    const previous = updateRunRef.current;
+    let next: UpdateRun;
+    if (payload.status === "error") {
+      next = {
+        status: "error",
+        message: payload.error?.trim() || "下载或解压过程中发生错误",
+      };
+    } else if (payload.status === "installing" || payload.status === "ready") {
+      next = { status: "ready" };
+    } else {
+      next = { status: "downloading", progress: payload };
+    }
+    updateRunRef.current = next;
+    setUpdateRun(next);
+    // 每次状态迁移只提示一次：installing 之后紧跟的 ready 不会再弹第二次。
+    if (next.status === "error" && previous.status !== "error") {
+      toast.danger("应用内更新失败", { description: next.message });
+    } else if (next.status === "ready" && previous.status !== "ready") {
+      toast.success("下载完成", { description: "正在打开系统安装程序…" });
+    }
+  }, []);
 
   useEffect(() => {
     void getPlatform().then(setPlatform);
@@ -195,63 +108,43 @@ export default function AboutPage() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void listen<UpdateProgress>("in-app-update-progress", (event) => {
-      setUpdateProgress(event.payload);
-      if (event.payload.status === "error") {
-        setUpdating(false);
-        toast.danger("应用内更新失败", {
-          description: event.payload.error ?? "下载或解压过程中发生错误",
-        });
-      } else if (event.payload.status === "installing" || event.payload.status === "ready") {
-        setUpdating(false);
-        toast.success("下载完成", {
-          description: "正在打开系统安装程序…",
-        });
-      }
+      applyProgress(event.payload);
     }).then((fn) => {
       unlisten = fn;
     });
     return () => {
       unlisten?.();
     };
-  }, []);
+  }, [applyProgress]);
 
   const handleStartInAppUpdate = async () => {
-    setUpdating(true);
-    setUpdateProgress({
+    if (updateRunRef.current.status === "downloading" || pending.isPending("update")) return;
+    applyProgress({
       status: "downloading",
       progress: 0,
       downloadedBytes: 0,
       totalBytes: 0,
       error: null,
     });
-    try {
-      const channel = createTaskChannel<UpdateProgress>((progress) => {
-        setUpdateProgress(progress);
-        if (progress.status === "error") {
-          setUpdating(false);
-          toast.danger("应用内更新失败", {
-            description: progress.error ?? "下载或解压过程中发生错误",
-          });
-        } else if (progress.status === "installing" || progress.status === "ready") {
-          setUpdating(false);
-          toast.success("下载完成", {
-            description: "正在打开系统安装程序…",
-          });
-        }
-      });
+    const result = await pending.run("update", async () => {
+      const channel = createTaskChannel<UpdateProgress>(applyProgress);
       await invoke("start_in_app_update", { onProgress: channel });
-    } catch (e) {
-      setUpdating(false);
-      const msg = typeof e === "string" ? e : "启动更新失败";
-      setUpdateProgress({
+    });
+    if (!result.ok && !result.skipped) {
+      applyProgress({
         status: "error",
         progress: 0,
         downloadedBytes: 0,
         totalBytes: 0,
-        error: msg,
+        error: errorMessage(result.error, "启动更新失败"),
       });
-      toast.danger("应用内更新失败", { description: msg });
     }
+  };
+
+  const handleOpenLink = (url: string) => {
+    void openPublicUrl(url).catch((cause) => {
+      toast.danger("无法打开链接", { description: errorMessage(cause) });
+    });
   };
 
   const update = snapshot?.update;
@@ -259,9 +152,32 @@ export default function AboutPage() {
   const configured = snapshot?.configuration.status === "ready";
   const hasUpdateSource =
     configured || (snapshot?.configuration.status === "unconfigured" && !!snapshot.repository);
+  const channel: UpdateChannel = snapshot?.updateChannel ?? "stable";
+  // 编译期自定义内容源与频道无关；快照未就绪时也不让用户盲切。
+  const channelLocked = !snapshot || configured;
+  const channelSaving = pending.isPending("channel");
+  const updating = updateRun.status === "downloading" || pending.isPending("update");
+
+  const handleChannelChange = async (value: string) => {
+    const next: UpdateChannel = value === "canary" ? "canary" : "stable";
+    if (next === channel || channelSaving) return;
+    const result = await pending.run("channel", () =>
+      invoke("set_update_channel", { channel: next }),
+    );
+    if (result.ok) {
+      toast.success(next === "canary" ? "已切换到测试版更新" : "已切换到稳定版更新", {
+        description: "正在按新频道检查更新…",
+      });
+    } else if (!result.skipped) {
+      toast.danger("切换更新频道失败", {
+        description: errorMessage(result.error, "请稍后重试。"),
+      });
+    }
+  };
+
   // 作为设置页的「关于」tab 呈现，页面外壳与标题由设置页提供。
   return (
-    <div className="about-layout">
+    <>
       <header className="about-header">
         <div className="about-brand">
           <BrandMark large />
@@ -274,11 +190,38 @@ export default function AboutPage() {
           </div>
         </div>
       </header>
-      <Card
-        title="更新与公告"
-        description="启动时自动检查,持续运行每 24 小时检查一次。手动检查同时刷新公告与更新信息"
-      >
+      <Card variant="outlined">
+        <div slot="headline">更新与公告</div>
+        <div slot="subhead">
+          启动时自动检查,持续运行每 24 小时检查一次。手动检查同时刷新公告与更新信息
+        </div>
         <div className="grid gap-4">
+          <div>
+            <Select
+              label="更新频道"
+              value={channel}
+              disabled={channelLocked || channelSaving || refreshing}
+              onChange={(event: any) => {
+                const value = event.detail?.value ?? event.target?.value;
+                if (value) void handleChannelChange(String(value));
+              }}
+            >
+              <SelectOption value="stable">稳定版（latest）</SelectOption>
+              <SelectOption value="canary">测试版（canary）</SelectOption>
+            </Select>
+            <p className="content-muted">
+              {!snapshot
+                ? "正在读取更新频道…"
+                : channelLocked
+                  ? "当前构建使用自定义内容源，频道切换不生效。"
+                  : "稳定版只接收正式 release；测试版跟随 canary 构建。切换后会立即检查一次更新。"}
+            </p>
+            {snapshot?.updateChannelFallback && (
+              <p className="content-muted" role="status">
+                正式版暂无 Release，当前回退使用测试版构建。
+              </p>
+            )}
+          </div>
           <div className="about-update-toolbar">
             <p className="update-status" role="status">
               {updateStatus(snapshot, refreshing, error)}
@@ -321,7 +264,9 @@ export default function AboutPage() {
                   ? " · 备用源"
                   : update?.source === "github"
                     ? " · GitHub"
-                    : ""}
+                    : update?.source === "cnb"
+                      ? " · CNB 镜像"
+                      : ""}
               </dd>
             </div>
             <div>
@@ -332,7 +277,9 @@ export default function AboutPage() {
                   ? " · 备用源"
                   : announcements?.source === "github"
                     ? " · GitHub"
-                    : ""}
+                    : announcements?.source === "cnb"
+                      ? " · CNB 镜像"
+                      : ""}
               </dd>
             </div>
             {snapshot?.nextAutomaticCheckAt != null && (
@@ -348,7 +295,7 @@ export default function AboutPage() {
               {announcements.fromCache && " 已保留上次成功的公告。"}
             </p>
           )}
-          {hasUpdateSource && !refreshing && announcements?.data && !announcements.error && (
+          {hasUpdateSource && !refreshing && announcements?.data && (
             <p className="content-muted">
               {announcements.fromCache ? "公告缓存" : "公告已刷新"} ·{" "}
               {announcements.data.announcements.length} 条
@@ -360,16 +307,18 @@ export default function AboutPage() {
                 更新日志 · {update.data.latest_ver}
                 {update.fromCache ? "（缓存）" : ""}
               </h3>
-              <p className="content-plaintext">
-                {update.data.changelog || "此版本未提供更新日志。"}
-              </p>
+              {update.data.changelog ? (
+                <ChangelogMarkdown source={update.data.changelog} />
+              ) : (
+                <p className="content-plaintext">此版本未提供更新日志。</p>
+              )}
             </section>
           )}
           {snapshot?.updateAvailable && update?.data && (
             <div className="grid gap-3">
               {platform === "android" || platform === "windows" ? (
                 <>
-                  {updateProgress?.status === "downloading" && (
+                  {updateRun.status === "downloading" && (
                     <DownloadSession
                       title={
                         platform === "windows"
@@ -378,50 +327,47 @@ export default function AboutPage() {
                       }
                       defaultExpanded
                       session={{
-                        downloadedBytes: updateProgress.downloadedBytes,
-                        totalBytes: updateProgress.totalBytes,
-                        speedBytesPerSec: updateProgress.speedBytesPerSec,
-                        port: updateProgress.port,
-                        numPieces: updateProgress.numPieces,
-                        pieceLength: updateProgress.pieceLength,
-                        bitfield: updateProgress.bitfield,
-                        connections: updateProgress.connections,
-                        isResumed: updateProgress.isResumed,
-                        resumedBytes: updateProgress.resumedBytes,
-                        totalActiveTasks: updateProgress.totalActiveTasks,
-                        status: updateProgress.status,
-                        error: updateProgress.error,
+                        downloadedBytes: updateRun.progress.downloadedBytes,
+                        totalBytes: updateRun.progress.totalBytes,
+                        speedBytesPerSec: updateRun.progress.speedBytesPerSec,
+                        port: updateRun.progress.port,
+                        numPieces: updateRun.progress.numPieces,
+                        pieceLength: updateRun.progress.pieceLength,
+                        bitfield: updateRun.progress.bitfield,
+                        connections: updateRun.progress.connections,
+                        isResumed: updateRun.progress.isResumed,
+                        resumedBytes: updateRun.progress.resumedBytes,
+                        totalActiveTasks: updateRun.progress.totalActiveTasks,
+                        status: updateRun.progress.status,
+                        error: updateRun.progress.error,
                       }}
                     />
                   )}
-                  {(updateProgress?.status === "installing" ||
-                    updateProgress?.status === "ready") && (
+                  {updateRun.status === "ready" && (
                     <p className="content-muted" role="status">
                       <LoadingIndicator size={16} /> 正在启动安装程序，请按系统提示完成更新…
                     </p>
                   )}
-                  {updateProgress?.status === "error" && (
+                  {updateRun.status === "error" && (
                     <Banner status="danger" role="alert">
                       <Banner.Title>应用内更新失败</Banner.Title>
-                      <Banner.Description>
-                        {updateProgress.error ?? "下载或解压过程中发生错误。"}
-                      </Banner.Description>
+                      <Banner.Description>{updateRun.message}</Banner.Description>
                     </Banner>
                   )}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="filled"
-                      disabled={updating || updateProgress?.status === "downloading"}
+                      disabled={updating}
                       onClick={() => void handleStartInAppUpdate()}
                     >
-                      {updating || updateProgress?.status === "downloading" ? (
+                      {updating ? (
                         <LoadingIndicator size={16} />
                       ) : (
                         <LuDownload aria-hidden="true" />
                       )}
-                      {updating || updateProgress?.status === "downloading"
+                      {updating
                         ? "正在下载…"
-                        : updateProgress?.status === "error"
+                        : updateRun.status === "error"
                           ? platform === "windows"
                             ? `重试下载安装 ${update.data.latest_ver}`
                             : `重试应用内更新 ${update.data.latest_ver}`
@@ -431,12 +377,7 @@ export default function AboutPage() {
                     </Button>
                     <Button
                       variant="tonal"
-                      onClick={() => {
-                        setOpenError(undefined);
-                        void openPublicUrl(update.data!.latest_ver_url).catch(() =>
-                          setOpenError("无法打开系统浏览器，请稍后重试。"),
-                        );
-                      }}
+                      onClick={() => handleOpenLink(update.data!.latest_ver_url)}
                     >
                       前往浏览器下载
                       <LuArrowUpRight aria-hidden="true" />
@@ -446,37 +387,20 @@ export default function AboutPage() {
               ) : platform === "linux" ? (
                 <Button
                   variant="tonal"
-                  onClick={() => {
-                    setOpenError(undefined);
-                    const targetUrl = update.data!.release_url || update.data!.latest_ver_url;
-                    void openPublicUrl(targetUrl).catch(() =>
-                      setOpenError("无法打开系统浏览器，请稍后重试。"),
-                    );
-                  }}
+                  onClick={() =>
+                    handleOpenLink(update.data!.release_url || update.data!.latest_ver_url)
+                  }
                 >
                   <LuDownload aria-hidden="true" /> 前往发布页面 {update.data.latest_ver}
                   <LuArrowUpRight aria-hidden="true" />
                 </Button>
               ) : (
-                <Button
-                  variant="tonal"
-                  onClick={() => {
-                    setOpenError(undefined);
-                    void openPublicUrl(update.data!.latest_ver_url).catch(() =>
-                      setOpenError("无法打开系统浏览器，请稍后重试。"),
-                    );
-                  }}
-                >
+                <Button variant="tonal" onClick={() => handleOpenLink(update.data!.latest_ver_url)}>
                   <LuDownload aria-hidden="true" /> 前往下载 {update.data.latest_ver}
                   <LuArrowUpRight aria-hidden="true" />
                 </Button>
               )}
             </div>
-          )}
-          {openError && (
-            <p className="content-error" role="alert">
-              {openError}
-            </p>
           )}
           <p className="content-muted about-download-note">
             {platform === "android"
@@ -490,33 +414,26 @@ export default function AboutPage() {
         </div>
       </Card>
       <Contributors />
-      <Card
-        title="UOOC 功能参考"
-        description="视频流程参考 auto-uooc-go，测验交互参考 fuckuooc，使用 Rust 独立实现"
-      >
+      <Card variant="outlined">
+        <div slot="headline">UOOC 功能参考</div>
+        <div slot="subhead">
+          视频流程参考 auto-uooc-go，测验交互参考 fuckuooc，使用 Rust 独立实现
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button
             variant="text"
-            onClick={() =>
-              void openPublicUrl("https://github.com/rinnein/auto-uooc-go").catch(() =>
-                setOpenError("无法打开参考项目链接"),
-              )
-            }
+            onClick={() => handleOpenLink("https://github.com/rinnein/auto-uooc-go")}
           >
             auto-uooc-go <LuArrowUpRight aria-hidden="true" />
           </Button>
           <Button
             variant="text"
-            onClick={() =>
-              void openPublicUrl("https://github.com/YusongXiao/fuckuooc").catch(() =>
-                setOpenError("无法打开参考项目链接"),
-              )
-            }
+            onClick={() => handleOpenLink("https://github.com/YusongXiao/fuckuooc")}
           >
             fuckuooc <LuArrowUpRight aria-hidden="true" />
           </Button>
         </div>
       </Card>
-    </div>
+    </>
   );
 }
