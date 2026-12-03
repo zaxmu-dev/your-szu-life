@@ -867,6 +867,22 @@ it("isCourseTaskCompleted recognizes completed status, 100% video progress, or a
   ).toBe(true);
 });
 
+it("does not claim completion when the platform total exceeds discovered videos", () => {
+  // 闯关模式会锁住后面小节，本地只发现一部分视频；平台总数更大时不能判完成。
+  const task = existingTask("running");
+  expect(
+    isCourseTaskCompleted(
+      { ...task, videos: [{ ...task.videos[0], status: "completed" as const }] },
+      {
+        data: { ...progress(), video: { percent: 5, count: 12, total: 230 } },
+        updatedAtMs: 123,
+        refreshing: false,
+        error: null,
+      },
+    ),
+  ).toBe(false);
+});
+
 it("handles course in review mode (status 33): shows review chip and no start button", async () => {
   snapshot.courses.push({
     id: "3333333333",

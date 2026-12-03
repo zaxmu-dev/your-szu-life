@@ -345,11 +345,19 @@ export type CourseTaskItem =
     };
 
 export function isCourseTaskCompleted(task: UoocTask, progressEntry?: ProgressEntry): boolean {
-  return (
-    task.status === "completed" ||
-    progressEntry?.data?.video.percent === 100 ||
-    (task.videos.length > 0 && task.videos.every((v) => v.status === "completed"))
-  );
+  const video = progressEntry?.data?.video;
+  // 测验在任务列表里也以视频条目出现，判断“视频全部完成”时必须排除。
+  const videos = task.videos.filter((v) => v.taskType !== "quiz");
+
+  if (task.status === "completed") return true;
+  if (video?.percent === 100) return true;
+
+  // 平台已知总数但本地发现数不足时（常见于闯关模式没放行的小节），不能按本地列表宣称完成。
+  if (video?.total != null && videos.length < video.total) {
+    return false;
+  }
+
+  return videos.length > 0 && videos.every((v) => v.status === "completed");
 }
 
 export function buildCourseTaskItems(videos: UoocVideo[] = [], quiz?: QuizState): CourseTaskItem[] {

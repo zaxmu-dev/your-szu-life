@@ -704,11 +704,15 @@ async fn startup_restores_only_running_courses_after_identity_and_course_checks(
 }
 
 #[tokio::test]
-async fn gated_discovery_finishes_earlier_videos_without_reading_later_sections() {
+async fn gated_discovery_skips_locked_section_and_reads_later_sections() {
     let root = root();
     let service = service_test(root.clone());
     let marks = Arc::new(AtomicUsize::new(0));
     let observed = marks.clone();
+    let saw_locked = Arc::new(AtomicBool::new(false));
+    let seen_locked = saw_locked.clone();
+    let saw_later = Arc::new(AtomicBool::new(false));
+    let seen_later = saw_later.clone();
     let server = Server::new(move |request| {
         if request.path.starts_with("/home/course/progress") {
             return ok(json!({"video_progress_value":0}));
@@ -716,14 +720,21 @@ async fn gated_discovery_finishes_earlier_videos_without_reading_later_sections(
         if request.path.starts_with("/home/learn/getCatalogList") {
             return ok(json!([{"id":1,"children":[{"id":11},{"id":12},{"id":13}]}]));
         }
+        if request.path.starts_with("/home/task/testList") {
+            return ok(json!({"data":[],"page":{"pages":1}}));
+        }
         if request.path.starts_with("/home/learn/getUnitLearn") {
             let section = request.fields()["section_id"].clone();
-            assert_ne!(section, "13");
             if section == "12" {
+                seen_locked.store(true, Ordering::SeqCst);
                 return json!({"code":600});
             }
+            if section == "13" {
+                seen_later.store(true, Ordering::SeqCst);
+            }
+            let resource = if section == "13" { 103 } else { 101 };
             return ok(
-                json!([{"id":101,"finished":observed.load(Ordering::SeqCst),"title":"earlier video","video_url":{"hd":{"source":"https://example.invalid/video.mp4"}}}]),
+                json!([{"id":resource,"finished":observed.load(Ordering::SeqCst),"title":"video","video_url":{"hd":{"source":"https://example.invalid/video.mp4"}}}]),
             );
         }
         observed.fetch_add(1, Ordering::SeqCst);
@@ -740,21 +751,26 @@ async fn gated_discovery_finishes_earlier_videos_without_reading_later_sections(
         });
         s.courses = vec![course("42")];
     });
-    service
-        .durations
-        .get_or_probe("42", "101", &CancellationToken::new(), || async {
-            Ok(120.0)
-        })
-        .await
-        .unwrap();
+    for resource in ["101", "103"] {
+        service
+            .durations
+            .get_or_probe("42", resource, &CancellationToken::new(), || async {
+                Ok(120.0)
+            })
+            .await
+            .unwrap();
+    }
     service.start(vec!["42".into()]).unwrap();
     wait_finished(&service).await;
-    assert_eq!(marks.load(Ordering::SeqCst), 1);
+    assert_eq!(marks.load(Ordering::SeqCst), 2);
+    assert!(saw_locked.load(Ordering::SeqCst));
+    assert!(saw_later.load(Ordering::SeqCst));
     assert_eq!(service.snapshot().tasks[0].status, TaskStatus::Blocked);
-    assert_eq!(
-        service.snapshot().tasks[0].videos[0].status,
-        TaskStatus::Completed
-    );
+    let videos = &service.snapshot().tasks[0].videos;
+    assert_eq!(videos.len(), 2);
+    assert!(videos
+        .iter()
+        .all(|video| video.status == TaskStatus::Completed));
     std::fs::remove_dir_all(root).unwrap();
 }
 

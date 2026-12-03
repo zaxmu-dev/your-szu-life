@@ -263,9 +263,12 @@ function CourseCard({
   const [clock, setClock] = useState(() => Date.now());
   const isReview = course.status === "33";
   const progress = snapshot.progress?.[course.id]?.data;
-  const videosCompleted = task?.videos.filter((v) => v.status === "completed").length ?? 0;
-  const videosTotal = task?.videos.length ?? 0;
-  const videosDone = videosTotal > 0 && videosCompleted === videosTotal;
+  // 测验在任务列表里也以视频条目出现，视频计数必须排除。
+  const videoRows = task?.videos.filter((v) => v.taskType !== "quiz") ?? [];
+  const videosCompleted = videoRows.filter((v) => v.status === "completed").length;
+  // 闯关模式会锁住后面小节，本地发现数可能小于平台总数；分母取平台已知总数，不足时不判刷完。
+  const videosTotal = Math.max(videoRows.length, progress?.video?.total ?? 0);
+  const videosDone = videosTotal > 0 && videosCompleted >= videosTotal;
   const status = isReview
     ? ({ label: "复习模式", tone: "warning" } as const)
     : task
